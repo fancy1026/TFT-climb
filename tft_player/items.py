@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from tft_player.catalog import CATALOG
+from tft_player.gamedata import item_name, load
 
 DATA = Path(__file__).resolve().parent.parent / 'data'
 SLOT_X = 32
@@ -66,22 +68,21 @@ def _load_items():
     cat = json.loads((DATA / 'item-assets' / 'catalogue.json').read_text(encoding='utf-8'))['items']
     recipes, icons, components = {}, {}, []
     for it in cat:
-        name = it['name'].replace('Tear Of The Goddess', 'Tear of the Goddess')
-        comps = [c.replace('Tear Of The Goddess', 'Tear of the Goddess') for c in it.get('components') or []]
+        name = item_name(it['name'])
+        comps = [item_name(c) for c in it.get('components') or []]
         img = cv2.imread(str(DATA / 'item-assets' / Path(it['path']).name))
         if img is None:
             continue
         icons[name] = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        if comps:
+        if comps and it.get('category') != 'emblem':
             recipes[name] = tuple(sorted(comps))
-        else:
+        elif it.get('category', 'component') == 'component':
             components.append(name)
     return recipes, icons, components
 
 
 RECIPES, ICONS, COMPONENTS = _load_items()
-# The basic item catalogue contains no Radiant art. Keep this set's complete bank separate from components:
-# a Radiant item has no component recipe, but is a completed item, never a crafting component (owner e140).
+# The separate Radiant bank records shared art for tooltip disambiguation.
 RADIANT_ASSETS = Path(__file__).resolve().parent / 'assets' / 'radiant-items'
 RADIANT_CATALOGUE = json.loads((RADIANT_ASSETS / 'catalogue.json').read_text(encoding='utf-8'))['items']
 RADIANT_ICONS = {}
@@ -171,11 +172,12 @@ def is_consumable(name):
     base = re.sub(r'\s*\(.*$', '', name or '')
     # every item the game describes as "Use on a champion ..." is used up by the drop - some have no Consumable tag
     # (benchmark game 20261018-110145: a Lucky Item Chest given to Diana was logged 'missing'; -131328: a Masterwork
-    # Upgrade - "Use on a champion to choose a Radiant version ..." - would have been too). The Alpha Mark is reusable
-    # (is_reusable, checked first)
-    return bool(base) and (bool(re.search(r'Duplicator|Remover|Reforger|\bBooster$|\bChest$', base))
-                           or 'Consumable' in item_desc(base)
-                           or bool(re.match(r'Use on a champion\b', item_desc(base) or '')))
+    # Upgrade - "Use on a champion to choose a Radiant version ..." - would have been too).
+    if not base or is_reusable(base):
+        return False
+    desc = item_desc(base)
+    return bool(re.search(r'Duplicator|Remover|Reforger|\bBooster$|\bChest$', base)
+                or 'Consumable' in desc or re.match(r'Use on a champion\b', desc))
 
 
 def is_duplicator(name):
@@ -235,6 +237,32 @@ def _icon_bank(size):
             vecs.append(v)
         _icon_cache[size] = (names, np.stack(vecs))
     return _icon_cache[size]
+
+
+@cache
+def numbered_items():
+    families = {}
+    for item in load().items:
+        name = item_name(item['name'])
+        if m := re.fullmatch(r'(.+?)\s+#(\d+)', name):
+            families.setdefault(m[1], {})[m[2]] = name
+    return {title: variants for title, variants in families.items() if len(variants) > 1}
+
+
+@cache
+def _tooltip_only_items():
+    # Shared art and numbered variants require the slot's title before binding an identity.
+    names, bank = _icon_bank(24)
+    art = {}
+    for name, vector in zip(names, bank):
+        art.setdefault(vector.tobytes(), set()).add(name)
+    shared = {name for group in art.values() for name in group
+              if any(other != name and not radiant_twin(name, other) for other in group)}
+    return shared | {name for variants in numbered_items().values() for name in variants.values()}
+
+
+def tooltip_only(name):
+    return _base(name) in _tooltip_only_items()
 
 
 def _vec(icon):
@@ -349,18 +377,11 @@ def learn_icon(crop, name):
     model naming it from the screenshot): next time it is known from the picture."""
     import hashlib
     global _game
-    if crop is None or not name or crop.size == 0:
+    if crop is None or not name or crop.size == 0 or tooltip_only(name):
         return
     v = _icon_fp(crop)
     if any(n == name and float(v @ w) > 0.97 for n, w in _game_bank()):
         return                                  # already known
-    try:
-        from tft_player.pilot import wisp_names
-        if name in wisp_names():
-            print(f'learn_icon: not learning {name!r} - a Wisp, not an item (a B.F. Sword icon was learned as Middle Path)')
-            return
-    except Exception:
-        pass
     other = contradicted(crop, name)
     if other:
         # the official art or a hand-labelled in-game icon clearly shows another item: the name is wrong (a tooltip
@@ -472,7 +493,8 @@ def identify_best(crops):
         ok = (top >= GAME_MATCH) & (top - second >= GAME_MARGIN)
         k = int(np.argmax(np.where(ok, top, -1)))
         if ok[k]:
-            return gnames[int(per[k].argmax())], float(top[k]), k
+            name = gnames[int(per[k].argmax())]
+            return ('unknown' if tooltip_only(name) else name), float(top[k]), k
         k = int(top.argmax())
         best = ('unknown', float(top[k]), k)
     names, bank = _icon_bank(24)
@@ -485,7 +507,8 @@ def identify_best(crops):
           | ((srt[:, -1] >= ART_DECISIVE) & (srt[:, -1] - srt[:, -2] >= ART_LEAD)))
     k = int(np.argmax(np.where(ok, srt[:, -1], -1)))
     if ok[k]:
-        return names[int(S[k].argmax())], float(srt[k, -1]), k
+        name = names[int(S[k].argmax())]
+        return ('unknown' if tooltip_only(name) else name), float(srt[k, -1]), k
     k2 = int(srt[:, -1].argmax())
     return ('unknown', float(srt[k2, -1]), k2) if srt[k2, -1] > best[1] else best
 
@@ -582,6 +605,9 @@ class ItemTracker:
         B.F. Sword at 2-6, two Rods at 2-7). A name read as text last round still holds against the picture, but the
         first give of a round confirms its slot by the tooltip again."""
         self.fresh = [False] * self.n
+        for i, name in enumerate(self.slots):
+            if tooltip_only(name):
+                self.slots[i], self.text[i], self.disputed[i] = 'unknown', False, None
 
     def returned(self, names, read, tool_slot=None, tool_consumed=None):
         """A Remover (or Reforger) took a unit's items off: `names` are back on the item bench ('unknown': a
@@ -975,81 +1001,51 @@ def plan_item_move(bench_items, board_units, plan, stage):
 
 _DESC = {}
 
-# Items of this set the game data we have does not list (no name, no text): their name is what the item's tooltip
-# shows, so the tooltip read matches it and its icon is learned. The Alpha Mark (TFTSet18_Item_RiftbeastSelector,
-# from 3 Riftbeast) - its text as tftips.app and blitz.gg give it (2026-10-13); it stays on the item bench all the
-# time and is dragged onto a unit like a consumable (the user, 2026-10-13).
-MISSING_ITEMS = {
-    'Alpha Mark': ("[Stays on your item bench: use it again to move the Alpha.] Drag it onto a Riftbeast champion to "
-                   "make it your Alpha Riftbeast: its unique Buff (named in its ability text) turns on. With Omega "
-                   "Riftbeast you have 2 Alphas and a new one replaces the oldest. From the Riftbeast trait at 3."),
-}
-REUSABLE = {'Alpha Mark'}       # used by a drag onto a unit, never equipped, never used up
+_REUSABLE_DATA = {item_name(it['name']): it['desc'] for it in load().items
+                  if 'Item.Equippable.Reusable' in (it.get('tags') or ())}
+REUSABLE = frozenset(_REUSABLE_DATA)
 
 
 def is_reusable(name):
-    return re.sub(r'\s*\(.*$', '', name or '') in REUSABLE
+    return _base(name) in REUSABLE
+
+
+@cache
+def reusable_trait(name):
+    """A trait required by the reusable item's target clause, when the game names one."""
+    desc = _REUSABLE_DATA.get(_base(name), '')
+    traits = CATALOG.traits
+    target = re.search(r'\b(?:use on|drag it onto)\s+(?:an?|another)\s+([^.!?]+?)\s+(?:champion|member)\b',
+                       desc, re.I)
+    return next((trait for trait in traits if target and trait.casefold() == target[1].casefold()), None)
+
+
+def already_marked(name, notice):
+    notice = (notice or '').lower()
+    return 'already your' in notice
+
+
+@cache
+def exclusive_holder(name):
+    # An item issued for one named champion can wait for that champion.
+    desc = item_desc(name)
+    match = re.search(r'Only (.+?) can hold this item', desc, re.I)
+    unit = CATALOG.unit(match[1]) if match else None
+    return unit.name if unit else None
 
 
 def item_desc(name):
-    """The game's own description of an item (what hovering it in game shows), with its numbers
-    filled in (data/sources/cdragon-*.json). '' when the game data has none. The model must not
-    know less than a player: Duplicators, emblems, anvils and completed items included."""
-    import json
-    import re
-    from pathlib import Path
-    base = re.sub(r'\s*\(.*$', '', name or '').strip()
-    if base in _DESC:
-        return _DESC[base]
+    """The item tooltip with its game-data values filled in, or an empty string."""
+    base = item_name(re.sub(r'\s*\(.*$', '', name or '').strip())
     if not _DESC:
-        src = sorted((Path(__file__).resolve().parent.parent / 'data' / 'sources').glob('cdragon-tft-*.json'))
-        try:
-            data = json.loads(src[-1].read_text(encoding='utf-8'))['items'] if src else []
-        except (OSError, ValueError, KeyError):
-            data = []
-        def rank(api):
-            # this Set's own entry, then the set-less generic one (same mechanics every set),
-            # then any older set's text
-            # (never a tutorial or "Free" variant: TFT_Item_FreeBFSword has 15x the AD)
-            if re.search(r'Tutorial|_Free', api):
-                return 3
-            return 0 if api.startswith('DA_') else 1 if re.match(r'TFT_(Item|Consumable)_', api) else 2
-        best = {}
-        for it in data:
-            n, d, api = it.get('name'), it.get('desc') or '', it.get('apiName') or ''
-            if not n or not d:
-                continue
-            if n not in best or (rank(api), -len(d)) < best[n][0]:
-                best[n] = ((rank(api), -len(d)), it)
-        for n, (_, it) in best.items():
-            d = it.get('desc') or ''
-            eff = {k.lower(): v for k, v in (it.get('effects') or {}).items()}
-
-            def fill(m):
-                key, mult = m.group(1).lower(), float(m.group(2) or 1)
-                v = eff.get(key)
-                if not isinstance(v, (int, float)):
-                    return 'N'
-                v = v * mult
-                return str(int(v)) if float(v).is_integer() else f'{v:.1f}'
-            d = re.sub(r'@([A-Za-z0-9_]+)(?:\*([0-9.]+))?@', fill, d)
-            d = re.sub(r'%i:[^%]*%', '', d)            # inline icons
-            d = re.sub(r'@[^@\s]*@', '', d)           # values the data does not fill (@TFTUnitProperty...@)
-            d = re.sub(r'<br\s*/?>', ' ', d)
-            d = re.sub(r'<[^>]+>', '', d)
-            d = re.sub(r'\{\{[^}]*\}\}', '', d)
-            d = re.sub(r'\s+', ' ', d).strip()
-            if n.endswith(' Emblem'):
-                # only what is true in every set: the trait (bonus lines differ per set)
-                d = f"The holder gains the {n[:-len(' Emblem')]} trait."
-            _DESC[n] = d
-        _DESC.setdefault('', '')
-        for n, d in MISSING_ITEMS.items():
-            _DESC.setdefault(n, d)
+        # the stat line (Deathblade's "60% AD") is part of what hovering the item shows
+        _DESC.update((item_name(it['name']), ' '.join(filter(None, (it['statLine'], it['desc']))))
+                     for it in load().items)
     if base not in _DESC and base.endswith(' Emblem'):
         # an emblem the game data has no entry for (Blossom Emblem, run 20261010-010345): its trait is known
         from tft_player.catalog import CATALOG
         trait = base[:-len(' Emblem')]
         if trait in CATALOG.traits:
             _DESC[base] = f'The holder gains the {trait} trait.'
-    return _DESC.get(base, '')
+    from tft_player.patch_data import with_note
+    return with_note('items', base, _DESC.get(base, ''))

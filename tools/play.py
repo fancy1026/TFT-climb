@@ -237,7 +237,7 @@ def main():
         if not words:
             if not told:
                 print(f'Pick a comp on {URL} and type its name as shown there (words in any order, case '
-                      f'ignored),\ne.g. "Lunar Aphelios Nidalee". "list" shows all comps here; "random" picks a random S or A tier comp; "flex" lets the model '
+                      f'ignored),\ne.g. "Illbeats Draven". "list" shows all comps here; "random" picks a random S or A tier comp; "flex" lets the model '
                       f'pick during the game.\n')
                 told = True
             choice = choose()

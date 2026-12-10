@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from tft_player.catalog import CATALOG
@@ -118,6 +119,13 @@ def shop_name_box(i):
     return (x0 + 2, 1043, x0 + 160, 1072)
 
 
+@dataclass(frozen=True)
+class ShopCard:
+    name: str
+    cost: int | None
+    desc: str
+
+
 @dataclass
 class Screen:
     t: float = 0.0
@@ -128,7 +136,8 @@ class Screen:
     gold: int | None = None
     hp: int | None = None
     shop: list[str | None] = field(default_factory=lambda: [None] * 5)
-    shop_raw: list[str] = field(default_factory=lambda: [''] * 5)   # OCR text: wisps aren't champions
+    shop_raw: list[str] = field(default_factory=lambda: [''] * 5)   # raw title OCR
+    specials: dict[int, ShopCard] = field(default_factory=dict)
     shop_visible: bool = False
     augments: list[str] | None = None
     items: list | None = None          # item bench, filled by the player in planning
@@ -342,6 +351,7 @@ class ScreenReader:
         self._cache: dict[tuple, tuple[np.ndarray, str]] = {}
         self.memo = OcrMemo()
         self.unit_names = list(CATALOG.units)
+        self.shop_traits: dict[str, tuple[str, ...]] = {}
         # current augments first: the catalogue misses many live ones (e.g. Patient Study)
         self.augment_names = list(dict.fromkeys([*META.augments, *CATALOG.augments]))
 
@@ -416,7 +426,48 @@ class ScreenReader:
         gold, *names = self._texts(frame, [S(GOLD), *[S(shop_name_box(i)) for i in range(5)]],
                                    ['gold', *[f'shop{i}' for i in range(5)]])
         g = int(gold) if re.fullmatch(r'\d{1,3}', gold) else None
-        return g, [match_name(n, self.unit_names) for n in names], [n.strip() for n in names]
+        return g, self._shop_units(frame, names, S), [n.strip() for n in names]
+
+    def _shop_units(self, frame, texts, scale_box):
+        names = [match_name(t, self.unit_names) for t in texts]
+        cards, boxes = [], []
+        for i, name in enumerate(names):
+            if name is None or (name not in self.AKALI_FORMS
+                                and (CATALOG.set != 19 or name in self.shop_traits)):
+                continue
+            x = SHOP_X0 + SHOP_STEP * i
+            start = len(boxes)
+            boxes.extend(scale_box((x + 32, y - 10, x + 165, y + 10)) for y in (945, 971, 997, 1023))
+            cards.append((i, start))
+        if not boxes:
+            return names
+        rows = self._texts(frame, boxes)
+        for i, start in cards:
+            card = rows[start:start + 4]
+            if names[i] in self.AKALI_FORMS:
+                names[i] = self._akali_form(card)
+            unit = CATALOG.unit(names[i])
+            if CATALOG.set == 19 and unit is not None:
+                # The shop assigns Collab per game. A partly covered card must not erase a trait.
+                traits = [self._shop_trait(text) for text in card]
+                last = traits[-len(unit.traits):] if unit.traits else []
+                if last and all(last):
+                    read = tuple(dict.fromkeys(t for t in traits if t))
+                    extra = 'Collab' in read and 'Collab' not in unit.traits
+                    if len(read) >= len(unit.traits) + extra:
+                        self.shop_traits.setdefault(unit.name, read)
+        return names
+
+    @staticmethod
+    def _shop_trait(text):
+        return 'K/DA' if text.upper() == 'KIDA' else match_name(text, CATALOG.traits, cutoff=0.84)
+
+    AKALI_FORMS = {'Akali (K/DA)': 'K/DA', 'Akali (True Damage)': 'True Damage'}
+
+    @classmethod
+    def _akali_form(cls, traits):
+        found = {cls._shop_trait(t) for t in traits} & set(cls.AKALI_FORMS.values())
+        return next((name for name, trait in cls.AKALI_FORMS.items() if found == {trait}), None)
 
     def shop_sig(self, frame):
         """The shop cards' name strips, coarse pixels: changes when the shop rolls, settles when the
@@ -479,7 +530,7 @@ class ScreenReader:
                 scr.xp = (int(m.group(1)), int(m.group(2)))
             if re.fullmatch(r'\d{1,3}', gold):
                 scr.gold = int(gold)
-            scr.shop = [match_name(n, self.unit_names) for n in names]
+            scr.shop = self._shop_units(frame, names, S)
             # free rerolls (an encounter, Invested++): the Reroll button costs 0 and its badge counts them - the
             # model saw no count and spent them early (run 20261010-235723). A fixed HUD crop: cached, no OCR
             # unless it changes
@@ -490,6 +541,8 @@ class ScreenReader:
             elif re.fullmatch(r'\d', cost) and cost != '0':
                 scr.free_rolls = 0
             scr.shop_raw = [n.strip() for n in names]
+            scr.specials = {i: card for i, name in enumerate(scr.shop)
+                            if name is None and (card := self.special_card(frame, i)) is not None}
             if scr.level:
                 # the big "n/level" over the board: units moving behind it change its pixels every tick, so its
                 # OCR ran on almost every read - 9.8% of the game loop's time in run 20261010-235723's profile.
@@ -531,13 +584,15 @@ class ScreenReader:
         return got
 
     def shop_cost(self, frame, i):
-        """The gold cost printed on shop card i (Wisps have varying costs), or None."""
+        """The gold cost printed on shop card i, or None."""
         h, w = frame.shape[:2]
         s = h / 1080
         x0 = SHOP_X0 + SHOP_STEP * i
         b = (x0 + 160, 1043, x0 + 196, 1072)
         box = (round(w / 2 + (b[0] - 960) * s), round(b[1] * s), round(w / 2 + (b[2] - 960) * s), round(b[3] * s))
-        m = re.search(r'\d{1,2}', self._texts(frame, [box], [f'shopcost{i}'])[0] or '')
+        raw, = self._texts(frame, [box], [f'shopcost{i}'])
+        # Resolve the glyph inside the numeric price field, including OCR's letter O for zero.
+        m = re.fullmatch(r'\d{1,2}', (raw or '').strip().upper().replace('O', '0'))
         return int(m.group()) if m else None
 
     def read_augments(self, frame):
@@ -549,56 +604,43 @@ class ScreenReader:
         txts = self._texts(frame, [S(b) for b in AUGMENT_NAMES], None)
         return [match_name(t, self.augment_names, cutoff=0.7) for t in txts], txts
 
+    def bench_xp_payouts(self, frame, slots):
+        """Read the floating white XP payout on compact bench rewards."""
+        from tft_player.board import BENCH
+
+        boxes = {}
+        scale = frame.shape[0] / 1080
+        for slot in slots:
+            x, _ = BENCH[slot]
+            box = self._centred(frame, (x - 30, 691, x + 30, 732))
+            x0, y0, x1, y1 = box
+            white = (frame[y0:y1, x0:x1].min(axis=2) > 220).astype(np.uint8)
+            _, _, stats, _ = cv2.connectedComponentsWithStats(white)
+            # OCR only a visible digit-sized white component. Empty scenery returns no evidence.
+            if any(3 <= w / scale <= 12 and 9 <= h / scale <= 18 and area / scale**2 >= 18
+                   for _, _, w, h, area in stats[1:]):
+                boxes[slot] = box
+        texts = self._texts(frame, list(boxes.values()), None) if boxes else ()
+        return {slot: int(raw) for slot, raw in zip(boxes, texts) if re.fullmatch(r'[1-9]\d?', raw.strip())}
+
     def special_card(self, frame, i):
-        """A Wisp in the shop (any non-champion card: Coin Flip, Bronze Spoon, ...): (description, cost) read
-        from the card, cached by its pixels. The description is cream text on a dark card: its lines are
-        found from the pixels and read recognition-only (~0.05-0.25 s; detection OCR took 1.3-1.7 s)."""
+        """Read a named non-champion shop card and its displayed cost."""
+        from tft_player.gamedata import load
+
+        cards = load().shop_cards
+        if not cards:
+            return None
         h, w = frame.shape[:2]
         s = h / 1080
-        x0 = SHOP_X0 + SHOP_STEP * i
-        S = lambda b: (round(w / 2 + (b[0] - 960) * s), round(b[1] * s), round(w / 2 + (b[2] - 960) * s), round(b[3] * s))
-        a = S((x0 + 6, 950, x0 + 192, 1040))
-        crop = np.ascontiguousarray(frame[a[1]:a[3], a[0]:a[2]])
-        key = crop[::6, ::6].tobytes()
-        hit = getattr(self, '_cards', {}).get(key)
-        if hit:
-            return hit
-        lines = self._card_lines(crop, s)
-        desc = ' '.join(t.strip() for t in self._engine.text_rec(self._input(img=lines)).txts) if lines else ''
-        desc = re.sub(r'(?<![A-Za-z])I(?![A-Za-z])', '1', desc)     # the card font draws 1 like I
-        out = (desc.strip(), self.shop_cost(frame, i))
-        self._cards = getattr(self, '_cards', {})
-        self._cards[key] = out
-        return out
-
-    @staticmethod
-    def _card_lines(crop, s):
-        """The text lines of a Wisp card's description: runs of rows with cream pixels, each padded
-        with the card's background, the rarity badge (drawn over the first line) painted out."""
-        cream = crop.min(axis=2) > 140
-        prof = cream.sum(axis=1)
-        rows = prof >= max(3, round(4 * s))
-        runs, k = [], 0
-        while k < len(rows):
-            if not rows[k]:
-                k += 1
-                continue
-            j = k
-            while j + 1 < len(rows) and (rows[j + 1] or (j + 2 < len(rows) and rows[j + 2])):
-                j += 1
-            if j - k + 1 >= round(6 * s) and prof[k:j + 1].max() >= round(8 * s):
-                runs.append((k, j))
-            k = j + 1
-        if not runs or cream.all():
-            return []
-        bg = np.median(crop[~cream].reshape(-1, 3), axis=0).astype(crop.dtype)
-        pad, out = round(3 * s), []
-        for y0, y1 in runs:
-            line = crop[max(0, y0 - pad):y1 + pad + 1].copy()
-            line[(line.max(axis=2).astype(int) - line.min(axis=2)) > 90] = bg
-            side = np.tile(bg, (line.shape[0], round(10 * s), 1))
-            out.append(np.ascontiguousarray(np.hstack([side, line, side])))
-        return out
+        x = SHOP_X0 + SHOP_STEP * i
+        # Special titles start after the leading icon. Keep the icon out of OCR.
+        box = (round(w / 2 + (x + 29 - 960) * s), round(1043 * s),
+               round(w / 2 + (x + 158 - 960) * s), round(1072 * s))
+        raw, = self._texts(frame, [box], [f'special{i}'])
+        name = next((name for name in cards if raw.strip().casefold() == name.casefold()), None)
+        if name is not None:
+            return ShopCard(name, self.shop_cost(frame, i), cards[name])
+        return None
 
     PANEL_BOX = (1690, 150, 1915, 420)      # portrait, stars, name, HP of the unit details panel
 
@@ -627,14 +669,32 @@ class ScreenReader:
         s = h / 1080
         dx = self.trait_shift(frame)
         B = lambda b: tuple(round(v * s) for v in b)
-        names = self._texts(frame, [B((136 + dx, y - 13, 230 + dx, y + 11)) for y in self.TRAIT_ROWS], None)
         counts = self._texts(frame, [B((108 + dx, y - 13, 132 + dx, y + 12)) for y in self.TRAIT_ROWS], None)
+        counts = [re.fullmatch(r'\D?(\d{1,2})\D?', c.strip()) for c in counts]
+        # Inactive rows put the name and fraction where the active row has its count box.
+        boxes = [B(((136 if count else 112) + dx, y - 13, 230 + dx, y + 11))
+                 for y, count in zip(self.TRAIT_ROWS, counts)]
+        inactive = [i for i, count in enumerate(counts) if not count]
+        texts = self._texts(frame, boxes + [B((112 + dx, self.TRAIT_ROWS[i] + 12,
+                                              148 + dx, self.TRAIT_ROWS[i] + 27)) for i in inactive], None)
+        fractions = dict(zip(inactive, texts[len(boxes):]))
         out = {}
-        for n, c in zip(names, counts):
+        for i, (n, count) in enumerate(zip(texts, counts)):
             t = match_name(n, list(CATALOG.traits), cutoff=0.7)
-            m = re.fullmatch(r'\D{0,1}(\d)\D{0,1}', (c or '').strip())
-            if t and m:
-                out[t] = int(m.group(1))
+            if not t:
+                continue
+            if count:
+                out[t] = int(count[1])
+            else:
+                frac = fractions[i].strip()
+                if t == 'K/DA' and CATALOG.set == 19:
+                    # K/DA counts stars on both sides of the slash and needs a wider crop.
+                    y = self.TRAIT_ROWS[i]
+                    frac, = self._texts(frame, [B((112 + dx, y + 12, 185 + dx, y + 27))])
+                    frac = frac.lstrip().translate(str.maketrans({'|': '1', 'I': '1', 'l': '1'}))
+                m = re.match(r'(\d{1,2})[^\d/]*/[^\d/]*(\d{1,2})', frac)
+                if m and 0 < int(m[1]) < int(m[2]):
+                    out[t] = int(m[1])
         return out
 
     PANEL_NAME = (1685, 350, 1870, 377)
@@ -674,6 +734,11 @@ class ScreenReader:
             from tft_player.state import BFF
             return BFF, 1
         name = match_name(txt, self.unit_names)
+        if name in self.AKALI_FORMS:
+            boxes = [S((1724, y - 10, 1870, y + 11)) for y in (247, 284, 322)]
+            name = self._akali_form(self._texts(frame, boxes, None))
+            if name is None:
+                return None, None
         if not name:
             # not a champion: a board object (Training Dummy) is recorded by its own name, one star
             from tft_player.state import board_objects
@@ -892,43 +957,32 @@ class ScreenReader:
     def item_names(cls):
         """Every item name in the game data (components, completed, emblems, consumables...)."""
         if cls.ITEM_NAMES is None:
-            import json as _json
-            p = sorted((Path(__file__).resolve().parent.parent / 'data' / 'sources').glob('cdragon-tft-*.json'))[-1]   # newest
             from tft_player.catalog import CATALOG
+            from tft_player.gamedata import item_name, load
             from tft_player.items import COMPONENTS, RECIPES
+
             names = set(COMPONENTS) | set(RECIPES)
-            traits = set(CATALOG.traits)
-            try:
-                # this Set's items only: standard items, Set-18 items and every emblem - never a
-                # bare trait name (the trait panel sits right beside the item lane)
-                for it in _json.loads(p.read_text(encoding='utf-8'))['items']:
-                    n, api = it.get('name') or '', it.get('apiName') or ''
-                    n = re.sub(r'\s*<.*$', '', n)          # "Reforger <rules>(3 uses left!)</rules>"
-                    if '_' in n:
-                        continue                               # an untranslated key, not a name
-                    if len(n) > 2 and not n.startswith('@') and n not in traits and (
-                            n.endswith('Emblem') or api.startswith('TFT_Item_') or 'TFT18' in api
-                            or (api.startswith('DA_') and 'Item' in api) or '_Consumable_' in api
-                            # this Set's artifacts (run 20261016-052413 4-2: Hullcrusher, DA_Artifact_Hullcrusher, was
-                            # missing, so the 4-card choice row fell to text detection and blocked the loop 9.4 s)
-                            or api.startswith('DA_Artifact_')
-                            or api.startswith('DA_Consumable') or api == 'DA_Reforger'
-                            # Radiant items (TFT5_Item_*Radiant: run 221257, a Radiant Giant Slayer's
-                            # tooltip was read 4 times and matched nothing - "unknown" for 5 rounds)
-                            or (n.startswith('Radiant ') and api.endswith('Radiant'))
-                            # this Set's own items (run27: the Knick-Knack reward "Attack Speed
-                            # Booster", DA_SpeedBooster18, stayed unknown all game - its tooltip was
-                            # read, but the name was not in this list)
-                            or re.match(r'DA_.*18', api)):
-                        names.add(n)
-            except Exception:
-                pass
-            from tft_player.items import MISSING_ITEMS
-            names |= set(MISSING_ITEMS)              # this set's items the game data lacks (the Alpha Mark)
+            for item in load().items:
+                name = item_name(item['name'])
+                if len(name) > 2 and '_' not in name and not name.startswith('@') and name not in CATALOG.traits:
+                    names.add(name)
             from tft_player.items import RADIANT_ICONS
             names |= set(RADIANT_ICONS)              # every current-set Radiant, including shared-art consumables
             cls.ITEM_NAMES = sorted(names)
         return cls.ITEM_NAMES
+
+    @classmethod
+    def item_title_name(cls, text):
+        from tft_player.items import numbered_items
+
+        text = re.sub(r'\s*\(.*$', '', text).strip()
+        name = match_name(text, cls.item_names(), 0.82)
+        family = numbered_items().get((name or '').rsplit(' #', 1)[0])
+        if family:
+            # Fuzzy matching normalizes the words. Only the title's digit identifies a numbered variant.
+            number = re.search(r'(\d+)\s*[.!]?$', text)
+            return family.get(number[1]) if number else None
+        return name
 
     def item_tooltip(self, frame, slot_xy, before=None, title_only=False):
         """The name in the tooltip shown while an item-bench slot is hovered, or None.
@@ -956,7 +1010,7 @@ class ScreenReader:
                 return None
         t = self._texts(frame, [line], None)[0] or ''
         self.tooltip_text = t.strip()            # what the title line says, also when no name matches
-        name = match_name(re.sub(r'\s*\(.*$', '', t), self.item_names(), 0.82)
+        name = self.item_title_name(t)
         if name:
             uses = re.search(r'\((\d+)\s*uses?', t)
             if uses and ('Remover' in name or 'Reforger' in name):
@@ -993,7 +1047,7 @@ class ScreenReader:
         best = None
         for _, cy, ht, t in sorted(items, key=lambda i: i[1]):
             # consumables carry a count on the title line: "Item Remover (4 uses left!)"
-            name = match_name(re.sub(r'\s*\(.*$', '', t), self.item_names(), 0.82)
+            name = self.item_title_name(t)
             uses = re.search(r'\((\d+)\s*uses?', t)
             if name and uses and ('Remover' in name or 'Reforger' in name):
                 name = f'{name} ({uses.group(1)} uses left)'

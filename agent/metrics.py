@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 VERDICT = {'strategy': 'reasoning', 'information': 'information', 'execution': 'execution'}
 KINDS = ('strategy', 'execution', 'information', 'luck')
 BAD_AREA = 3                    # a signal: bad decisions of one area weighing this much in a game (very bad counts 2)
-CONSUMABLES = ('alpha mark', 'remover', 'reforger', 'duplicator', 'neeko', 'magnetic', 'golden', 'anvil', 'tome')
+CONSUMABLES = ('remover', 'reforger', 'duplicator', 'neeko', 'magnetic', 'golden', 'anvil', 'tome')
 WINDOW = 5                      # patterns: the latest games looked at
 PATTERN_GAMES = 3               # ... and how many of them must show it (the structure: "a pattern in 3+ games")
 
@@ -130,53 +130,6 @@ def first_json(text):
         return json.loads((text or '').strip().splitlines()[0])
     except (ValueError, IndexError):
         return {}
-
-
-def wisp_offers(ev, stage):
-    """Every Wisp the round showed - in a Wisp question, in a state the player answered, or rolled past by a roll -
-    with its price and effect, the player's answers and whether it was bought. -> [dict] (expert feedback x1, game
-    50 6-1: Nature's Ally answered "buy" three times and never bought, which no packet showed)."""
-    fx = {k: v.get('Effect') or v.get('Card text') or '' for k, v in ref_table('wisps').items()}
-    offers = {}
-
-    def offer(name, cost=None, effect=None):
-        o = offers.setdefault(name, {'wisp': name, 'cost': cost, 'effect': effect or fx.get(name), 'answers': [],
-                                     'bought': False, 'rolled_past': False})
-        o['cost'] = o['cost'] or cost
-        return o
-    for e in ev:
-        if e.get('stage') != stage:
-            continue
-        k = e.get('ev')
-        if k == 'wisp_asked':
-            offer(e.get('wisp'), e.get('cost'), (e.get('desc') or '').replace('card text: ', '').strip('"') or None)
-        elif k == 'model_call' and e.get('kind') == 'wisp':
-            m = re.search(r"Wisp '(.+?)', costs (\d+)", e.get('prompt') or '')
-            if m:
-                offer(m.group(1), int(m.group(2)))['answers'].append(
-                    ('buy' if first_json(e.get('answer')).get('buy') else 'skip') + ' (its question)')
-        elif k == 'model_call':
-            line = re.search(r'\nWisp in shop: (slot .+)', e.get('prompt') or '')
-            shown = dict(re.findall(r"slot (\d) '(.+?)'(?= -| \(|,|\.|$)", line.group(1))) if line else {}
-            for name in shown.values():
-                offer(name)
-            plan = first_json(e.get('answer')).get('execution_plan') or {}
-            for w in plan.get('wisps') or []:
-                if isinstance(w, dict) and str(w.get('slot')) in shown:
-                    offer(shown[str(w['slot'])])['answers'].append(('buy' if w.get('buy') else 'skip')
-                                                                  + f" ({e.get('kind')})")
-        elif k == 'rolldown':
-            for w in e.get('wisps_passed') or []:
-                offer(w)['rolled_past'] = True
-        elif k == 'rolldown_wisp':
-            offer(e.get('card') or '?', e.get('cost'))['bought'] = True
-    for e in ev:                                         # bought: after every offer is known (a buy can log first)
-        if e.get('stage') == stage and e.get('ev') in ('action', 'wisp_purchase') and e.get('ok'):
-            act = str(e.get('act') or e.get('wisp') or '')
-            for name, o in offers.items():
-                if name and name in act and (e.get('ev') == 'wisp_purchase' or 'wisp' in act.lower()):
-                    o['bought'] = True
-    return [o for o in offers.values() if o['wisp']]
 
 
 def choice_options(ev, stage):
@@ -372,10 +325,6 @@ def game(run):
            'carry_items': {'4-2': carry_items('4-2'), '5-1': carry_items('5-1')}, 'carry_final': carry_final(),
            'carry_holders': carry_holders([e for e in ev if e.get('ev') == 'fight'], carry, item_map),
            'items_off_map': off_map, 'item_map': item_map,
-           'wisps': [{'stage': st, 'wisp': o['wisp'], 'cost': o['cost'], 'bought': o['bought'],
-                      'answered_buy': any(a.startswith('buy') for a in o['answers']), 'rolled_past': o['rolled_past']}
-                     for st in sorted({e.get('stage') for e in ev if e.get('stage')}, key=round_index)
-                     for o in wisp_offers(ev, st)],
            'five_cost_benched': five_benched(),
            'plans': {'late': base.get('late'), 'next_round_late': sum(1 for e in ev if e.get('ev') == 'next_round_late'),
                      'revisions': revisions, 'held': held},
@@ -445,9 +394,6 @@ def signals(m):
     if split:                                            # his items spread over stand-ins: a move each when he comes
         s['carry_items_split'] = '; '.join(f"{h['stage']} " + ', '.join(f"{u} {'+'.join(i)}" for u, i in h['holders'].items())
                                            for h in split[:4])
-    lost = [f"{w['stage']} {w['wisp']}" for w in m.get('wisps') or [] if w['answered_buy'] and not w['bought']]
-    if lost:                                             # the player said buy and the harness never bought it
-        s['wisp_not_bought'] = ', '.join(lost[:6])
     if m.get('five_cost_benched'):
         s['five_cost_benched'] = ', '.join(m['five_cost_benched'][:6])
     if m.get('items_off_map'):

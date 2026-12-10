@@ -29,10 +29,6 @@ RULES = {
         # step ("keep_items": true skips it) - (carry, his items in the order they move) - planner._carry_items_move
         'carry_items': ('Brambleback', ("Guinsoo's Rageblade", 'Edge of Night', 'Hand Of Justice', 'Bloodthirster',
                                         'Quicksilver')),
-        # request e50 (a roll does not stop for a Wisp mid-roll, game 45 3-5) is off: a roll replaces the shop, so a
-        # Wisp rolled past is lost, not asked later - game 47 5-6, the last round, rolled past Backrow Star and Stand
-        # Alone down to 1 gold. A roll late in the phase (Player.WISP_LATE) still rolls on without asking.
-        'wisp_after_roll': False,
         # request e55: at level 7+, with 5 or 6 distinct champions of the trait owned and no roll in the plan, the
         # executor rolls after the plan's sells, buys and XP - from 24 gold or more down to 20 (the plan's floor when
         # lower) - buying each one not owned, until 7 are owned ("hold_gold": true skips it) - Player.comp_seventh_action

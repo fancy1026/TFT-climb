@@ -9,14 +9,15 @@ from collections import Counter
 
 from tft_player.catalog import CATALOG
 
-SLOTS = {'Elder Dragon': 2}          # team slots a unit takes
+from tft_player.trait_text import unit_slots
 
 
 def _traits(name, items=()):
     from tft_player.trait_text import trait_bonus
     u = CATALOG.unit(name)
     t = set(u.traits) if u else set()
-    t |= {i[:-len(' Emblem')] for i in items or () if isinstance(i, str) and i.endswith(' Emblem')}
+    from tft_player.emblems import trait_of
+    t |= {trait_of(i) for i in items or () if isinstance(i, str) and i.endswith(' Emblem')}
     return t, trait_bonus(name)
 
 
@@ -96,7 +97,7 @@ def best(owned, team, shop=(), gold=0, limit=12, shop_limit=6, keep=None):
         top = None
         for k in range(min(team, len(cands)), 0, -1):
             for combo in itertools.combinations(cands, k):
-                if sum(SLOTS.get(c[0], 1) for c in combo) > team or sum(c[3] for c in combo) > gold:
+                if sum(unit_slots(c[0]) for c in combo) > team or sum(c[3] for c in combo) > gold:
                     continue
                 counts = Counter()
                 for c in combo:

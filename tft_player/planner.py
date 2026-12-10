@@ -1,7 +1,7 @@
 """The model plans every round; local code carries the plan out and checks it.
 
 Planning phase starts -> one model call with the exact state -> a RoundPlan
-(wisps, sells, buys, levels, roll-down, lineup with hexes, items) ->
+(sells, buys, levels, roll-down, lineup with hexes, items) ->
 the executor turns it into one action per tick, re-checking the roster each
 time, so a failed or changed step is simply retried or skipped.
 
@@ -21,8 +21,9 @@ from collections import Counter
 
 from tft_player.brain import Action
 from tft_player.catalog import CATALOG
+from tft_player.gamedata import load
 from tft_player.emblems import BY_PAIR as EMBLEM_PAIRS, EMBLEMS, MAKERS, board_line, is_emblem_item, trait_of
-from tft_player.items import BY_PAIR, COMPONENTS, RECIPES, consumable_note, is_consumable, is_reforger, \
+from tft_player.items import BY_PAIR, COMPONENTS, RECIPES, consumable_note, exclusive_holder, is_consumable, is_reforger, \
     is_remover, is_reusable, item_desc, radiant_twin
 from tft_player.meta import META
 
@@ -185,7 +186,7 @@ def completes_lines(roster, items):
         makes = [f'{it} (slot {k}) = {BY_PAIR[tuple(sorted((lone, it)))]}' for it, k in bench.items()
                  if tuple(sorted((lone, it))) in BY_PAIR]
         # an emblem only on a unit without its trait (the holder gains the trait; a Lunar unit gains nothing from it)
-        traits = CATALOG.unit(u.name).traits if u.name and CATALOG.unit(u.name) else ()
+        traits = u.traits
         makes += [f'{it} (slot {k}) = {em}' for it, k in bench.items()
                   for em in [EMBLEM_PAIRS.get(tuple(sorted((lone, it))))] if em and trait_of(em) not in traits]
         if makes:
@@ -210,116 +211,13 @@ def emblem_lines(roster, items):
     return [line] if line else []
 
 
-def mechanics_lines(roster):
-    """Board places with a trait effect, every round while the trait is active (the user, 2026-10-11: the model
-    never used the Blackthorn hex or picked the BFF rider - who stands where must be in the state)."""
-    from tft_player.state import BFF, board_traits
-    fielded = roster.fielded()
-    count = lambda trait: board_traits(fielded)[trait]
-    out = []
-    if count('Blackthorn') >= 2:
-        from tft_player.trait_text import level_effect
-        occ = roster.at(('board', 1, 3))
-        gain = level_effect('Blackthorn', count('Blackthorn'))
-        out.append('Blackthorn hex [1, 3]: ' + (
-            f'{occ.name or "?"}{"*" * occ.star} (id {occ.id}) stands there - sacrificed at combat start'
-            if occ is not None and not occ.slotless else
-            'EMPTY - nothing is sacrificed at combat start, so the team gets NO Blackthorn bonus this round'
-            + (f" (Blackthorn {count('Blackthorn')}: {gain} - it comes only from a sacrifice)" if gain else '')))
-    bff = next((u for u in roster.units if u.name == BFF and not u.missing), None)
-    snack = " The BFF's ability (Snacktime!): it eats enemies it damages under 16% max Health."
-    if bff is not None:
-        r, c = bff.loc[1:]
-        out.append(f'BFF: at hex [{r}, {c}], no rider yet (not a champion, no team slot). A link from the BFF to one '
-                   f'of your fielded Sprykin makes that one its rider (link: {{"from": [{r}, {c}], "to": <unit id>}}); '
-                   'with no link, the game picks the rider when combat starts. From its first rider on, the BFF has '
-                   'no hex of its own.' + snack)
-    elif count('Sprykin') >= 3:
-        rider = next((u for u in fielded if getattr(u, 'riding', None)), None)
-        out.append('BFF: ' + (f'ridden by {rider.name or "?"}{"*" * rider.star} (id {rider.id}) at hex '
-                              f'[{rider.loc[1]}, {rider.loc[2]}]' if rider else
-                              'its rider is not known (one of your fielded Sprykin, shown on the BFF)')
-                   + '. To change the rider: a link from the rider to another fielded Sprykin (link: {"from": '
-                     '<rider id or [row, col]>, "to": <unit id>}) - the BFF goes to that champion; neither moves.'
-                   + snack)
-    from tft_player.trait_text import pair_hosts
-    for host in [u for u in fielded if u.name in pair_hosts()]:
-        ally = roster.resolve(getattr(host, 'paired', None)) if getattr(host, 'paired', None) else None
-        out.append(f'{host.name} (id {host.id}): ' + (
-            f'paired with {ally.name or "?"}{"*" * ally.star} (id {ally.id}) - the pair holds through moves and '
-            f'rounds' if ally is not None and not ally.missing else
-            f'not paired. To pair an ally: link {{"from": <ally id>, "to": {host.id}}} (the ally is dragged onto '
-            f'{host.name}; a line then joins them)'))
-    raw = getattr(roster, 'marks', [])
-    marks = [(i, roster.resolve(uid), st) for i, uid, st in raw]
-    if raw and marks[0][1] is None:
-        # the latest Alpha is no longer ours (sold): no line at all left the Mark looking unused-by-choice (game 41
-        # 4-1..4-5: Cinderling, the Alpha, sold at 3-7; the game's "Don't forget to use your Alpha Mark!" three phases)
-        uid, st = raw[0][1], raw[0][2]
-        name = (getattr(roster, 'mark_names', None) or {}).get(uid) or 'a unit'
-        out.append(f'Alpha Mark (stays on the item bench): your last Alpha, {name} (id {uid}, marked at {st}), is no '
-                   f'longer yours (sold) - no champion you own is your Alpha now'
-                   + ''.join(f'; marked before it: {u.name or "?"}{"*" * u.star} (id {u.id}, stage {s_}) - still an '
-                             f'Alpha only with Omega Riftbeast' for _, u, s_ in marks[1:2] if u is not None))
-        marks = []
-    marks = [(i, u, st) for i, u, st in marks if u is not None and not u.missing]
-    if marks:
-        out.append('Alpha Mark (stays on the item bench) last used on: ' + '; '.join(
-            f'{u.name or "?"}{"*" * u.star} (id {u.id}, stage {st})' for _, u, st in marks[:2])
-            + ' - without Omega Riftbeast only the latest is your Alpha')
-    return out
-
-
-# traits that pay only while fielded, and pay more the earlier: what their payoff is, for the comp's line
-GATHER = {'Coven': 'loot at 40/85/130/185/250 Essence, worth ~4/10/16/24/40 gold'}
-
-
-def gather_lines(scr, roster):
-    """For the fixed comp's gathering trait (Coven), every planning state from stage 2: how many are fielded, what it
-    gathers now, and the trait's units owned off the board and in the shop. Run 20261022-074359 (5th): Coven 3 only
-    at 4-6 - two Camilles benched and sold as "off-comp", Caitlyn skipped at 3-5 with 41 gold - so no Essence through
-    eight lost fights; in all four top-2 games of the account Coven 3 was fielded by 3-1."""
-    comp = _fixed_comp()
-    try:
-        stage = int(str(scr.stage).split('-')[0])
-    except (TypeError, ValueError):
-        stage = 0
-    if comp is None or stage < 2:
-        return []
-    from tft_player.state import board_traits
-    from tft_player.trait_text import level_effect
-    fielded = roster.fielded()
-    count = board_traits(fielded)
-    out = []
-    for trait, payoff in GATHER.items():
-        members = [n for n in CATALOG.units if trait in CATALOG.unit(n).traits]
-        if not any(trait in (CATALOG.unit(n).traits if CATALOG.unit(n) else ()) for n in comp.units):
-            continue
-        th = CATALOG.traits.get(trait) or ()
-        n = count[trait]
-        on = sorted({u.name for u in fielded if u.name in members})
-        now = max((t for t in th if t <= n), default=None)
-        nxt = next((t for t in th if t > n), None)
-        gets = (f'gathering {level_effect(trait, now)}' if now else
-                f'NOTHING gathered - {th[0] - n} more fielded makes {trait} {th[0]} ({level_effect(trait, th[0])})')
-        more = f'; {trait} {nxt}: {level_effect(trait, nxt)}' if now and nxt else ''
-        off = [f"{u.name}{'*' * u.star}" for u in roster.bench() if u.name in members]
-        shop = [f'{name} (slot {i}, {CATALOG.unit(name).cost}g)' for i, name in enumerate(scr.shop or [])
-                if name in members]
-        out.append(f"{trait} {n} fielded ({', '.join(on) or 'none'}): {gets}{more}; {payoff}. Owned, not fielded: "
-                   f"{', '.join(off) or 'none'}. In the shop: {', '.join(shop) or 'none'}.")
-    return out
-
 
 def _unit_line(u):
+    from tft_player.state import UNPLACED_BOARD
     if getattr(u, 'slotless', False):
-        from tft_player.state import BFF, board_objects
+        from tft_player.state import board_objects
         where = f'hex ({u.loc[1]},{u.loc[2]})' if u.loc[0] == 'board' else f'bench slot {u.loc[1]}'
-        from tft_player.state import PLACEABLES
-        what = ("the Sprykin trait's Big Furry Friend: not a champion, uses no team slot, gone during combat"
-                if u.name == BFF else
-                f'not a champion; recorded as using no team slot (not confirmed): {PLACEABLES[u.name]}'
-                if u.name in PLACEABLES else f'not a champion, uses no team slot: {board_objects().get(u.name, "")}')
+        what = f'uses no team slot. {board_objects().get(u.name, "")}'.strip()
         return f"  [id {u.id}] {u.name} ({what}) at {where}"
     traits = '/'.join(u.traits) if u.info else '?'
     if getattr(u, 'evolved', None):
@@ -337,8 +235,8 @@ def _unit_line(u):
         items = f" items not read yet{f' (last known: {held})' if held else ''}"
     where = f'hex ({u.loc[1]},{u.loc[2]})' if u.loc[0] == 'board' else f'bench slot {u.loc[1]}'
     row = f', {ROW_NAMES.get(u.loc[1], "?")} row' if u.loc[0] == 'board' else ''
-    if getattr(u, 'riding', None) and u.loc[0] == 'board':
-        where += ', riding the BFF'
+    if u.loc == UNPLACED_BOARD:
+        where, row = 'an unread board hex', ''
     kind = ('melee' if u.info.melee else 'ranged') if u.info else '?'
     # a unit only under a silent look check (re-read in idle time) is not flagged to the model: only
     # a read that finds another champion is reported (run 033507: 38 false alarms led to ~15 board checks)
@@ -349,8 +247,9 @@ def _unit_line(u):
     if badge and badge[0] != u.star and not getattr(u, 'missing', None):
         flag += (f' [STAR: its badge on the screen reads {badge[0]}-star since {badge[1]}, the records '
                  f'{u.star}-star; its panel is read to settle it]')
+    marks = f" marks [{', '.join(sorted(u.marks))}]" if getattr(u, 'marks', None) else ''
     return (f"  [id {u.id}] {u.name or '? (unidentified)'} {'*' * u.star} "
-            f"({u.info.cost if u.info else '?'}g {kind}, {traits}) at {where}{items}{row}{flag}")
+            f"({u.info.cost if u.info else '?'}g {kind}, {traits}) at {where}{items}{row}{marks}{flag}")
 
 
 # the board's rows by hex row (request e37, game 44: Leona at (0,0) behind an empty front row at 2-2, ranged Gromp at
@@ -371,7 +270,7 @@ def rows_line(board):
             + '; '.join(f'{ROW_NAMES[r]} (row {r}): {part(r)}' for r in (3, 2, 1, 0)))
 
 
-def tier_note(board, name):
+def tier_note(board, name, traits=None):
     """What fielding this champion adds to the board's traits (arithmetic, as the game counts them): the tiers it
     completes, or none - the owner, game 81 3-3 (x31.2): "why field alistar? it has 0 traits with the current board. it
     should look for a units with the traits available"."""
@@ -384,7 +283,7 @@ def tier_note(board, name):
     if any(u.name == name for u in units):
         return ' - fielded already: another copy on the board completes no trait tier'
     now = board_traits(units)
-    new = board_traits(units + [SimpleNamespace(name=name, traits=info.traits, items=())])
+    new = board_traits(units + [SimpleNamespace(name=name, traits=info.traits if traits is None else traits, items=())])
     got = [f'{t} {new[t]}' for t in sorted(new) if any(now[t] < x <= new[t] for x in CATALOG.traits.get(t) or ())]
     return f" - fielded, it completes {', '.join(got)}" if got else ' - fielded, it completes no trait tier'
 
@@ -410,7 +309,7 @@ def bench_cost_lines(roster, cap):
     benched = [u for u in roster.bench() if u.name and not u.missing]
     if benched:
         out.append('Fielding one bench unit (trait arithmetic): ' + '; '.join(
-            f"{u.name}{'*' * u.star} (unit {u.id}){tier_note(roster.board(), u.name)}" for u in benched) + '.')
+            f"{u.name}{'*' * u.star} (unit {u.id}){tier_note(roster.board(), u.name, u.traits)}" for u in benched) + '.')
     for d in roster.bench():
         if d.name and d.slots > 1 and d.name not in {u.name for u in fielded}:
             # its own traits count with it: the units it makes redundant lose nothing once it is in
@@ -517,7 +416,7 @@ def board_after(plan, roster, where=False):
         if uid is not None:
             at[uid] = h
         elif e.get('name') and CATALOG.unit(e['name']):
-            extra.append(SimpleNamespace(name=e['name'], traits=CATALOG.unit(e['name']).traits, items=[], loc=h))
+            extra.append(SimpleNamespace(name=e['name'], traits=roster.traits_for(e['name']), items=[], loc=h))
     after = [by_id[k] for k, l in at.items() if l[0] == 'board'] + [x for x in extra if x.loc[0] == 'board']
     return (now, after, at) if where else (now, after)
 
@@ -890,7 +789,7 @@ def _keep_comp_breakpoint(plan, roster, errors):
     if a < keep or b >= keep:
         return
     stay = {getattr(x, 'name', None) for x in after}
-    leaving = [u for u in now if u.name and t in (u.info.traits if u.info else ()) and u.name not in stay]
+    leaving = [u for u in now if u.name and t in u.traits and u.name not in stay]
     why = (f"it takes {{}} off the board and {t} falls {a} -> {b} (the {keep} breakpoint is lost; a champion counts "
            f"once, so no other unit keeps it); the move was not made. {_trait_count_after(t, b, after, at)}. To make it "
            f'anyway, send the plan again with "drop_breakpoint": true in execution_plan')
@@ -1022,7 +921,7 @@ def _keep_distinct_sells(plan, roster, gold=None):
     parts = []
     for k, uid in enumerate(list(sells)):
         u = by_id.get(uid)
-        if not alive(u) or t not in (u.info.traits if u.info else ()) or others(u):
+        if not alive(u) or t not in u.traits or others(u):
             continue                             # not the trait's, or another copy stays and the champion still counts
         spares = []
         for x in roster.units:
@@ -1232,7 +1131,7 @@ def _level_seven_hold(plan, roster, level, gold=None, hp=None):
         return                                   # XP on to the next level, or not toward the hold level
     owned = [u for u in roster.units if u.name and not u.missing and u.id not in set(plan.get('sell') or [])]
     names = [b for b in plan.get('buy') or [] if isinstance(b, str)]     # (a roll's list is what it looks for, not owned)
-    bought = [SimpleNamespace(name=CATALOG.unit(b).name, traits=CATALOG.unit(b).traits, items=())
+    bought = [SimpleNamespace(name=b, traits=roster.traits_for(b), items=())
               for b in names if CATALOG.unit(b)]
     have = board_traits(owned + bought)[t]
     if have >= hold:
@@ -1744,7 +1643,7 @@ def _role_items_move(plan, roster, item_bench, carry, order, keep_ok=True, limit
     forecast = [after for _, u, _, after, _ in gives_held(plan, roster) if u.id == to.id]
     own = [base(e.get('item')) for e in plan.get('transfer') or [] if isinstance(e, dict) and e.get('to') == to.id]
     room = 3 - len(forecast[-1] if forecast else held) - sum(
-        1 for i in own if i not in COMPONENTS and not is_consumable(i) and i != 'Alpha Mark'
+        1 for i in own if i not in COMPONENTS and not is_consumable(i) and not is_reusable(i)
         and i not in [base(h) for h in held])
     if room <= 0:
         return
@@ -2449,41 +2348,45 @@ def copies_line(roster, name):
             + (f"; this copy makes a {made}-star" if made else ''))
 
 
-def state_text(scr, roster, plan, items, hp_log, specials, timer, extra=(), phase='planning', wisps_decided=None,
-               goal=None, wisp_flag=None):
+def shop_card_ownership(roster):
+    data = load()
+    collection = data.shop_card_collection
+    if collection is None or not data.shop_cards:
+        return ''
+    # Count unique cards supported by roster events, including zero owned.
+    names = sorted(set(roster.bench_collection) | {u.name for u in roster.bench() if u.name in data.shop_cards})
+    title = collection['name'] + 's'
+    return (f"\n{title} owned: {', '.join(names) or 'none'} ({len(names)} of {len(data.shop_cards)}). "
+            f"{collection['desc']}")
+
+
+def state_text(scr, roster, plan, items, hp_log, timer, extra=(), phase='planning', goal=None):
     """The exact picture for the model."""
-    specials = specials or {}
     lvl = scr.level
     board, bench = roster.board(), roster.bench()
+    specials = getattr(scr, 'specials', {})
     shop = []
     for i, name in enumerate(scr.shop):
         if name and CATALOG.unit(name):
             info = CATALOG.unit(name)
-            shop.append(f"  slot {i}: {name} ({info.cost}g, {'/'.join(info.traits)})"
-                        f"{copies_line(roster, name)}{tier_note(board, name)}")
+            traits = roster.traits_for(name)
+            shop.append(f"  slot {i}: {name} ({info.cost}g, {'/'.join(traits)})"
+                        f"{copies_line(roster, name)}{tier_note(board, name, traits)}")
         elif i in specials:
-            desc, cost = specials[i]
-            shop.append(f"  slot {i}: WISP '{scr.shop_raw[i]}' ({cost if cost is not None else '?'}g): {desc}")
+            card = specials[i]
+            cost = f'{card.cost}g' if card.cost is not None else 'cost unread'
+            shop.append(f'  slot {i}: {card.name} ({cost}, bench-only shop card): {card.desc}')
         elif scr.shop_raw[i]:
             shop.append(f'  slot {i}: name not read; raw OCR: {scr.shop_raw[i]!r}')
         else:
             shop.append(f'  slot {i}: empty')
-    decided = wisps_decided or {}
-    wisps = [f"slot {i} '{scr.shop_raw[i]}'" + (f" (already decided: {decided[i]})" if i in decided else '')
-             for i in sorted(specials)]
-    wisp_line = ('Wisp in shop: no' if not wisps else
-                 f"Wisp in shop: {', '.join(wisps)}" + (
-                     " - decide it in execution_plan.wisps." if any(i not in decided for i in specials) else '.'))
-    if wisp_flag is not None:         # the flag in force (request e184): {} = none set
-        from tft_player import wisp_flag as WF
-        wisp_line += f' {WF.text(wisp_flag)}.'
-    if timer == 0:                    # combat review: no shop decision
-        wisp_line = ''
     def note(it):
         # what hovering the item in game shows (a player always can): consumables, emblems,
         # completed items; components are plain (their recipes are listed below)
         c = consumable_note(it)
         n = c if c is not None else ('' if it in COMPONENTS else item_desc(it))
+        if is_reusable(it) and not is_remover(it):
+            n = f'{n} Stays on the item bench. Use to change its marked unit.'.strip()
         return f' [{n}]' if n else ''
     idle = component_idle(items, getattr(scr, 'item_ages', None), scr.stage)
     bench_line = ', '.join(f'slot {k}: ' + ('an unidentified item (being read)' if it == 'unknown'
@@ -2529,7 +2432,8 @@ def state_text(scr, roster, plan, items, hp_log, specials, timer, extra=(), phas
             + ''.join('\n' + line for line in _guarded_lines(bench_cost_lines, roster,
                                                              getattr(scr, 'team_size', None) or lvl))
             + ''.join('\n' + line for line in placement_lines(board, held_augments(extra)))
-            + ''.join('\n' + line for line in mechanics_lines(roster))
+            + shop_card_ownership(roster)
+            + ''.join('\n' + line for line in [f"{item} marked {u.name} (id {u.id})" for u in roster.units if not u.missing for item in sorted(u.marks)])
             + (f"\nTarget final board hexes ({'the comp formation, then MetaTFT' if _comp_formation() else 'MetaTFT'}, "
                f"row,col): {target_hexes()}" if target_hexes() else '') +
             f"\nBench ({len(bench)}/9 units"
@@ -2540,9 +2444,7 @@ def state_text(scr, roster, plan, items, hp_log, specials, timer, extra=(), phas
                if hasattr(roster, 'missing') and roster.missing() else '') +
             f"\nActive traits on board: {active_traits(board)}\n"
             + ''.join(line + '\n' for line in (next_level_lines(scr, roster, lvl) if phase == 'planning' else []))
-            + ''.join(line + '\n' for line in (gather_lines(scr, roster) if phase == 'planning' else []))
             + f"Shop:\n" + '\n'.join(shop) + ''.join('\n' + line for line in bench_room_lines(scr, roster)) +
-            (f"\n{wisp_line}" if wisp_line else '') +
             f"\nItem bench: {bench_line}"
             + ''.join('\n' + line for line in bench_makes_lines(items) + completes_lines(roster, items)
                       + emblem_lines(roster, items)
@@ -2629,23 +2531,6 @@ def buy_targets(buy):
     return {}
 
 
-def stamp_wisps(plan, shop_raw):
-    """Each execution_plan.wisps entry gets the name of the Wisp its slot showed in the state the model answered
-    (entry 'name'): the plan buys the slot only while it still shows that Wisp. A roll can put another Wisp in the
-    slot before the plan runs (run 20261030-101714 5-2: "buy Treetop Archers" in slot 4 bought Wrapped In Thorns,
-    which the model had declined, for 2 gold at 27 HP)."""
-    for w in (plan or {}).get('wisps') or []:
-        i = w.get('slot') if isinstance(w, dict) else None
-        if isinstance(i, int) and 0 <= i < len(shop_raw or []) and shop_raw[i] and not w.get('name'):
-            w['name'] = shop_raw[i]
-    return plan
-
-
-def same_wisp(a, b):
-    """Two reads of a Wisp card's title name the same Wisp (OCR can drop a space or a letter)."""
-    from difflib import SequenceMatcher
-    k = lambda s: re.sub(r'[^a-z0-9]', '', str(s or '').lower())
-    return bool(k(a)) and bool(k(b)) and (k(a) == k(b) or SequenceMatcher(None, k(a), k(b)).ratio() >= 0.8)
 
 
 def parse(text):
@@ -2666,10 +2551,10 @@ def normalize(ans):
     st = ans.get('strategy') if isinstance(ans.get('strategy'), dict) else {}
     out = {'strategy': st, 'note': st.get('now'), 'comp': st.get('target_comp')}
     out['_requested_items'] = [dict(e) for e in ep.get('items') or [] if isinstance(e, dict)]
-    for k in ('sell', 'open_container', 'wisps', 'buy', 'keep', 'fast_rr', 'next_review',
+    for k in ('sell', 'open_container', 'buy', 'keep', 'fast_rr', 'next_review',
               'auto_buy', 'auto_sell', 'after_fight', 'after_fight_sell', 'item_final', 'drop_breakpoint',
               'bench_carry', 'force_level', 'skip_fives', 'keep_board', 'keep_items', 'level_first',
-              'hold_gold', 'wisp_flag'):
+              'hold_gold'):
         if ep.get(k) is not None:
             out[k] = ep[k]
     # one bench slot written as a number, not a list (game 72, 5-2 to 6-1: "open_container": 5 crashed every tick, 445
@@ -2682,7 +2567,7 @@ def normalize(ans):
         out['_xp_said'] = True           # "xp": 0 too: the reply decided the XP (RoundPlan.credit keeps owed XP otherwise)
     r = ep.get('roll')
     if isinstance(r, dict) and r.get('times') is not None:
-        # reroll n times: a Wisp in a new shop stops it for a question, then it goes on
+        # reroll up to n times
         out['roll_n'] = {'times': r.get('times'), 'buy': r.get('buy') or [],
                          'sell_others': bool(r.get('sell_others', False))}
     elif isinstance(r, dict) and not isinstance(ep.get('fast_rr'), dict):
@@ -2780,13 +2665,7 @@ def validate(plan, roster, item_bench=None, names=None, level=None, done=None, q
         if u and getattr(u, 'identity_corrected', False) and meant and meant[0] != u.name:
             return f'identity corrected to {u.name}; this question saw {meant[0] or "unidentified"}'
         return None
-    def sell_why(v):
-        from tft_player.state import PLACEABLES
-        u = roster.resolve(v) if is_id(v) else None
-        if u is not None and u.name in PLACEABLES:
-            return f'{u.name} is an Elderwood plant: the game does not let it be sold, only moved'
-        return unit_why(v)
-    keep_valid('sell', sell_why, repr)
+    keep_valid('sell', unit_why, repr)
     keep_valid('keep', unit_why, repr)
 
     def bench_why(e):
@@ -2829,6 +2708,8 @@ def validate(plan, roster, item_bench=None, names=None, level=None, done=None, q
             return f'{hexes.count(list(h))} "board" entries name hex {tuple(h)}: one unit per hex'
         if 'id' in e:
             u = roster.resolve(e['id']) if is_id(e['id']) else None
+            if u is not None and u.bench_only:
+                return f'{u.name} stays on the bench'
             if board_ids.count(u.id if u else e['id']) > 1:
                 return 'one unit cannot occupy two board entries'
             return unit_why(e['id']) or (no_candidate(u.name) if u is not None and not u.on_board else None)
@@ -2887,14 +2768,26 @@ def validate(plan, roster, item_bench=None, names=None, level=None, done=None, q
             return 'no item named'
         if it not in known_items and it.split(' (')[0] not in known_items:
             return f'{it!r} is not an item name'
-        if 'from' not in e and (it, e.get('id')) in done_left:
+        reusable = is_reusable(it)
+        if reusable:
+            if 'from' in e:
+                return f'{it} is used from the item bench'
+            e['use'] = True
+            e.pop('final', None)
+            e.pop('final_star', None)
+        if not reusable and 'from' not in e and (it, e.get('id')) in done_left:
             done_left.remove((it, e.get('id')))
             e['_given'] = True                  # already on the live roster: never forecast the give twice
             return None
         # an "unknown" slot may be exactly the item named (run27 2-6: a carousel Recurve Bow not yet
         # identified got a valid Rageblade rejected): only reject what the bench surely lacks. A
         # completed item is given only if it is there - never built from components on its own
-        tgt = next((u for u in roster.units if u.id == e.get('id')), None)
+        tgt = roster.resolve(e.get('id')) if reusable else next(
+            (u for u in roster.units if u.id == e.get('id')), None)
+        if reusable and tgt is not None:
+            why = unit_why(e.get('id'))
+            if why or it.split(' (')[0] in tgt.marks:
+                return why
         if (tgt is not None and 'from' not in e and not e.get('use') and tgt.name and (eighth or carry_owned)
                 and off_comp(tgt.name) and CATALOG.unit(tgt.name)
                 and not set(CATALOG.unit(tgt.name).traits) & set(TANK_TRAITS)):
@@ -2918,12 +2811,13 @@ def validate(plan, roster, item_bench=None, names=None, level=None, done=None, q
                     f"goes on another attacker beside {tgt.name}, who attacks the same enemies - not on {tgt.name}")
         if tgt is not None and any(str(i).split(' (')[0] == it.split(' (')[0] for i in tgt.items):
             return None                          # the unit already holds it: counted as done when it runs
-        if tgt is not None and 'from' not in e and not any(s.get('id') == tgt.id for s in plan.get('strip') or []):
+        if tgt is not None and 'from' not in e and (
+                reusable or not any(s.get('id') == tgt.id for s in plan.get('strip') or [])):
             from tft_player.state import item_give_error
             blocked = item_give_error(tgt, it)
             if blocked:
                 return f'unit {tgt.id}: {blocked}'
-        if tgt is not None and THIEF in tgt.items and not is_consumable(it):
+        if tgt is not None and THIEF in tgt.items and not (is_consumable(it) or reusable):
             # its 3 slots are taken: the game answers "Item not valid on target" (g6 4-1: two Giant's Belts for
             # Diana and Elise bounced, 4 components sat on the item bench at combat start)
             return f"unit {tgt.id} holds Thief's Gloves: the game refuses any other item on it - pick another unit"
@@ -2934,10 +2828,8 @@ def validate(plan, roster, item_bench=None, names=None, level=None, done=None, q
                     + (f'; to build it, give its components ({" + ".join(RECIPES[it])}) as separate entries'
                        if it in RECIPES else ''))
         why = None if e.get('id') in arriving else unit_why(e.get('id'))
-        # (not for a "use": an Alpha Mark is used on its Riftbeast and stays on the item bench - game 12 5-5: rejected
-        # twice for want of a "final", placed only at the third try)
         if why is None and 'from' not in e and not is_consumable(it) and not e.get('final') and not e.get('use') \
-                and not is_reusable(it) and tgt is not None and tgt.name:
+                and tgt is not None and tgt.name:
             # every item has two holders: the unit it goes on now ("to") and the champion it is meant for (the user,
             # 2026-10-14); the controller moves it to its final holder when that one is ours. Unnamed, the final holder
             # is the unit it goes on (the state lists it, to be changed any time): a give refused for it left the item
@@ -2971,7 +2863,7 @@ def validate(plan, roster, item_bench=None, names=None, level=None, done=None, q
         # should not fully given. Hard code it to force the model to make decision on all of the items at 5-1")
         base = lambda n: str(n or '').split(' (')[0]
         held = Counter(base(i) for i in item_bench if i and base(i) != 'unknown' and not is_consumable(base(i))
-                       and not is_reusable(base(i)) and not base(i).startswith('Alpha Mark'))
+                       and not is_reusable(base(i)) and not exclusive_holder(base(i)))
         held.subtract(base(e.get('component')) for e in plan.get('items') or []
                       if isinstance(e, dict) and 'from' not in e)
         left = _first_ask(stage, sorted((+held).elements()))
@@ -3012,10 +2904,9 @@ def _first_ask(stage, items):
 
 
 def needs_holder(it):
-    """A completed item (not a component, a consumable, a reusable tool or the Alpha Mark): it is on a unit, never left
-    on the item bench (x29.5). A one-round item (a Wisp's potion) is the executor's (_use_temporary_items)."""
+    """A permanent equippable item needs a holder."""
     return bool(it) and it != 'unknown' and it not in COMPONENTS and not is_consumable(it) and not is_reusable(it) \
-        and not it.startswith('Alpha Mark') and not temporary_item(it)
+        and not temporary_item(it) and not exclusive_holder(it)
 
 
 def temporary_item(it):
@@ -3073,7 +2964,7 @@ def _use_temporary_items(plan, roster, item_bench):
 ITEMS_ALL_STAGE = '5-1'             # the round whose plan decides every item on the item bench (x28.8)
 
 
-XP_TO_NEXT = {2: 2, 3: 6, 4: 10, 5: 20, 6: 36, 7: 56, 8: 68, 9: 68}     # xp from level L to L+1 (7 -> 8: 56 on screen)
+XP_TO_NEXT = {2: 2, 3: 6, 4: 10, 5: 20, 6: 36, 7: 60, 8: 68, 9: 68}     # xp from level L to L+1 (7 -> 8: 60 in patch 19.1)
 
 
 def new_slot_gap(plan, roster, level):
@@ -3140,7 +3031,7 @@ def slot_fill(plan, roster, level):
     onboard = {u.name for u in roster.board() if u.id in fielded} | {e.get('name') for e in placed}
     bench = [u for u in roster.bench() if not u.missing and not u.unverified and u.name and u.id not in leaving
              and u.id not in ids and u.slots == 1 and u.name in core]
-    trait_of = lambda u: bool(trait) and u.info is not None and trait in u.info.traits and u.name not in onboard
+    trait_of = lambda u: bool(trait) and trait in u.traits and u.name not in onboard
     # a unit that completes a trait step on the board first - a Riftbeast only when it reaches the next step (the
     # owner, x31.1: "only 3 5 7 10 matters ... when 4 6 8 9 it should be adding extra traits")
     base = [u for u in roster.board() if u.id in fielded]
@@ -3372,7 +3263,6 @@ class PlanNames(dict):
         self.items_view = {u.id: tuple(u.items) for u in units}
 
 
-_WISP_REROLLED = set()              # the planning phases (stages) whose one Wisp reroll a plan made
 
 
 class RoundPlan:
@@ -3404,11 +3294,10 @@ class RoundPlan:
         # buys by NAME: slot numbers go stale (a misread shop, a roll), names don't
         shop = shop or [None] * 5
         self.to_buy = [shop[i] if isinstance(i, int) and 0 <= i < 5 else i for i in plan.get('buy') or []]
-        self.to_buy = [n for n in self.to_buy if isinstance(n, str) and CATALOG.unit(n)]
+        self.to_buy = [n for n in self.to_buy if isinstance(n, str) and (CATALOG.unit(n) or n in load().shop_cards)]
         self.sold, self.bought = set(), set()
         self.itemised = {(e.get('component'), e.get('id'), e.get('k'))
                          for e in plan.get('items') or [] if e.get('_given')}
-        self.wisps_done = set()
         self.containers_done = set()
         self.levels_done = 0
         self.level_fails = 0
@@ -3423,7 +3312,7 @@ class RoundPlan:
         self.item_waits = {}
         self.pair_waits = {}             # ticks a roll-down waited for a give that completes a held component
         self.fast_done = False
-        self.rolls_left = None           # roll n times: rerolls still to do (a Wisp question pauses it)
+        self.rolls_left = None           # rerolls still to do
         self.rolled = 0                  # rerolls this plan's roll-downs made
         self.rolln_done = False
         self.free_first_done = False     # the free rerolls ran before the plan's XP buys (request e52)
@@ -3570,9 +3459,6 @@ class RoundPlan:
         sells = [u for u in sells if u is not None]
         buys = [(k, n) for k, n in enumerate(self.to_buy) if k not in self.bought]
         out = []
-        for w in self.p.get('wisps') or []:
-            if isinstance(w, dict) and w.get('buy') and isinstance(w.get('slot'), int) and w['slot'] not in self.wisps_done:
-                out.append(('wisp', f"buy the Wisp in shop slot {w['slot']}"))
         fielding = any(not u.on_board for u, _ in self._lineup(roster))
         out += [('sell', f'sell {u}') for u in sells if u.on_board and not fielding]
         out += [('buy', f'buy {n}') for k, n in buys if n in need]
@@ -3606,16 +3492,13 @@ class RoundPlan:
         return f"done: {'; '.join(once(done)) or 'nothing'}. failed: {'; '.join(once(self.failed)) or 'nothing'}"
 
     def record(self, act, ok, cause=None):
-        if act.kind == 'buy' and act.why.startswith('plan: wisp'):
-            (self.__dict__.setdefault('wisp_bought', set()) if ok
-             else self.__dict__.setdefault('wisp_failed', set())).add(act.arg)       # _wisp_gate
         if act.kind == 'rolldown':
             self.roll_ran = True                 # the board is checked again once the plan is done (request e53)
-        if act.kind == 'rolldown' and isinstance(act.arg, dict) and act.arg.get('times') is not None                 and not act.arg.get('one_roll'):         # (the one reroll for a Wisp is not the plan's roll)
+        if act.kind == 'rolldown' and isinstance(act.arg, dict) and act.arg.get('times') is not None                 :
             self.rolled += int(act.arg.get('done') or 0)
             self.rolls_left = max(0, (self.rolls_left or 0) - int(act.arg.get('done') or 0))
             # (the free rerolls run ahead of the XP: the rest of a roll n times runs after it)
-            if (act.arg.get('stopped') not in ('wisp', 'field', 'choice', 'time_slice') and not getattr(act, 'free_first', False))                     or not self.rolls_left:
+            if (act.arg.get('stopped') not in ('field', 'choice', 'time_slice') and not getattr(act, 'free_first', False))                     or not self.rolls_left:
                 self.rolln_done = True
         if act.kind == 'rolldown' and act.arg.get('stopped') in ('field', 'time_slice'):
             self.fast_done = False
@@ -3704,7 +3587,7 @@ class RoundPlan:
     def snapshot(self):
         """What this plan has done so far: taken when the model is asked to update it."""
         return {'levels': self.levels_done, 'bought': set(self.bought), 'sold': set(self.sold),
-                'itemised': set(self.itemised), 'wisps': set(self.wisps_done), 'rolled': self.rolled,
+                'itemised': set(self.itemised), 'rolled': self.rolled,
                 'done': len(self.done)}
 
     def credit(self, old, snap):
@@ -3746,14 +3629,6 @@ class RoundPlan:
             if j is not None:
                 self.bought.add(j)
         self.sold |= old.sold - snap['sold']
-        for w in self.p.get('wisps') or []:
-            slot = w.get('slot')
-            was = next((o for o in old.p.get('wisps') or [] if o.get('slot') == slot), None)
-            if (was and slot in getattr(old, 'wisp_bought', set()) and slot not in snap['wisps']
-                    and (w.get('offer_id') == was.get('offer_id') if w.get('offer_id') and was.get('offer_id')
-                         else bool(w.get('name') and was.get('name') and same_wisp(w['name'], was['name'])))):
-                self.wisps_done.add(slot)
-                self.__dict__.setdefault('wisp_bought', set()).add(slot)
         precredited = Counter((e.get('component'), e.get('id')) for e in self.p.get('items') or [] if e.get('_given'))
         for comp, uid, _ in sorted(old.itemised - snap['itemised'], key=repr):
             if precredited[(comp, uid)]:
@@ -3876,8 +3751,6 @@ class RoundPlan:
             k = max((k for k in self.bought if k < len(self.to_buy) and self.to_buy[k] == name), default=None)
             if k is not None:
                 self.bought.discard(k)
-        elif act.kind == 'buy' and act.why.startswith('plan: wisp'):
-            self.wisps_done.discard(act.arg)
         elif act.kind in ('item', 'strip') and getattr(
                 act, 'item_key' if act.kind == 'item' else 'strip_key', None) in self.itemised:
             key = act.item_key if act.kind == 'item' else act.strip_key
@@ -3996,11 +3869,6 @@ class RoundPlan:
             self.fast_done = True
             self.done.append('fast_rr: stop condition met')
             return None
-        if fr.get('wisps') and not getattr(self, 'combat', False):
-            i = next((k for k in range(5) if scr.shop_raw[k] and not scr.shop[k]), None)
-            if i is not None and ('fast', self.rolls, i) not in self.wisps_done:
-                self.wisps_done.add(('fast', self.rolls, i))
-                return Action('buy', i, f'plan: fast_rr wisp {scr.shop_raw[i]}')
         for i, name in enumerate(scr.shop):
             if name not in want or gold - CATALOG.unit(name).cost < min(floor, gold):
                 continue
@@ -4072,7 +3940,7 @@ class RoundPlan:
                 u = next((x for x in sorted(roster.units, key=lambda x: (-x.star, not x.on_board))
                           if x.name == e['name'] and not x.missing and not x.unverified
                           and x.id not in used and x.id not in departing), None)
-            if u is not None and u.id in departing:
+            if u is not None and (u.id in departing or u.bench_only):
                 continue
             if u is not None and u.id not in used:
                 want.append((u, hex_))
@@ -4163,10 +4031,7 @@ class RoundPlan:
         self.timer = getattr(scr, 'timer', None)
         gold = scr.gold if scr.gold is not None else (self.last_gold or 0)
         ok = lambda a: a if repr(a) not in skip else None
-        # little time left in the planning phase: the board moves and item gives first, before the wisps, buys and
-        # rolls - a move cannot run in the fight and a give there must find a moving unit (request e34, run
-        # 20261030-064325 4-1: the update came with ~5 s left, the Blast Potion wisp went first, one of five gives
-        # ran, Krug's two were tried in the fight and not found). Units still to buy are fielded after their buy; the
+        # When the phase is ending, moves and gives come first. A level-up can open the slot a unit needs.
         # plan's level-up goes first when the board is full and a unit is still to field (it opens the slot)
         if getattr(self, 'start_timer', None) is None and scr.timer is not None and not getattr(self, 'combat', False):
             self.start_timer = scr.timer
@@ -4175,8 +4040,6 @@ class RoundPlan:
         if getattr(scr, 'level', None):
             self.level_now = scr.level
         self.board_now = roster.board()                  # (the roll level's low-HP opening: _roll_level_stop)
-        if any(getattr(scr, 'shop_raw', None) or ()):
-            self.shop_seen = list(scr.shop_raw)
         if not getattr(scr, 'hp_disputed', False) and self.all_in(getattr(self, 'last_hp', None)):
             # the last life (all_in): the moves that field a hit the roll stopped for, the plan's bench sells, the XP
             # that completes the next level, then the roll-down of all the gold - before the board, the items and any
@@ -4187,12 +4050,9 @@ class RoundPlan:
                 return act
             if self.p.get('_all_in_xp') and self.levels_done < int(self.p.get('level_ups') or 0):
                 return self._level(gold, scr, roster) or self._board(roster, cap, ok)
-            return self._all_in_roll()
+            return self._buy(scr, roster, gold, only=load().shop_cards) or self._all_in_roll()
         if not getattr(self, 'combat', False):
             act = self._transfer_first(scr, roster)
-            if act:
-                return act
-            act = self._wisp_reroll(scr, roster, gold)
             if act:
                 return act
         if (not getattr(self, 'combat', False) and scr.timer is not None and (scr.timer <= self.LATE_S or self.late_start())):
@@ -4202,29 +4062,6 @@ class RoundPlan:
                    or self._links(roster) or self._items(scr, roster))
             if act:
                 return act
-        # 0. wisps the model chose to buy, before anything else (a Wisp can reroll the shop or give gold) - but a
-        #    listed buy this shop already shows comes first when the gold pays it with the Wisp's cost left (game 83
-        #    3-6: the Jungling Wisp's new shop took the listed Mama Beak away). A wisp slot is text that isn't a
-        #    champion. Never in combat: Wisps leave the shop when it starts
-        act = None if getattr(self, 'combat', False) else self._buys_before_wisp(scr, roster, gold)
-        if act:
-            return act
-        for w in ([] if getattr(self, 'combat', False) else self.p.get('wisps') or []):
-            i = w.get('slot') if isinstance(w, dict) else None
-            if not w.get('buy') or not isinstance(i, int) or not 0 <= i < 5 or i in self.wisps_done:
-                continue
-            if w.get('name') and not same_wisp(w['name'], scr.shop_raw[i]):
-                continue                         # the slot shows another Wisp now: the answer was for the one before
-            if w.get('cost') is not None and gold < w['cost']:
-                continue                         # explicit bench sales can fund this accepted offer
-            # (only now is the slot's step spent: game 50 6-1, the first update's "buy Petrify Shields" in slot 4,
-            # rolled away, marked slot 4 done, and the next update's "buy Nature's Ally" there was never tried)
-            self.wisps_done.add(i)
-            if scr.shop_raw[i] and not scr.shop[i]:
-                action = Action('buy', i, f"plan: wisp {scr.shop_raw[i]} ({w.get('why') or ''})")
-                action.wisp_key = (self.stage, i, w.get('name') or scr.shop_raw[i])
-                action.wisp_offer = w.get('offer_id')
-                return action
         # 0b. a choice container (an anvil) first while the choice can still be answered: the model needs
         #    ~9 s, and opened last it came with ~8 s left (run 152203 4-3: the pick was lost, the game chose).
         #    Later than that it waits for the fight, where opening works too.
@@ -4234,9 +4071,7 @@ class RoundPlan:
                 return act
         if not getattr(self, 'combat', False):
             # the plan's bench sells at once (the owner, game 74b 2-6: "it should be sold instantly. Do not make actions
-            # sequential and block the next actions"), then the already-owned placements (e187). The item gives come
-            # after the plan's roll (below): they land in the fight too (the owner, game 74b 4-6: "should reroll and
-            # buy wisp first and then give items ... you could give items even planning stage ends")
+            # The item gives can follow the roll while the board is still stationary.
             act = (self._sell(roster, board=False) or self._board(roster, cap, ok)
                    or self.placement_dependency(scr, roster, cap))
             if act:
@@ -4297,28 +4132,6 @@ class RoundPlan:
         if not (regive or missed):
             return None
         return self._items(scr, roster, transfers_only=True)
-
-    def _buys_before_wisp(self, scr, roster, gold):
-        """With a Wisp of this plan still to buy: the plan's next listed buy that this shop shows, when the gold pays it
-        and still leaves the Wisp's cost (3 when unknown) and the plan's floor. Nothing is marked failed here - the
-        plan's own buy step judges the rest after the Wisp."""
-        want = [w for w in self.p.get('wisps') or [] if isinstance(w, dict) and w.get('buy')
-                and isinstance(w.get('slot'), int) and w['slot'] not in self.wisps_done]
-        if not want or not getattr(scr, 'shop_visible', True) or gold is None:
-            return None
-        reserve = max(3 if w.get('cost') is None else int(w['cost']) for w in want)
-        for k, name in enumerate(self.to_buy):
-            info = CATALOG.unit(name)
-            i = next((j for j in range(5) if scr.shop[j] == name), None)
-            if k in self.bought or info is None or i is None:
-                continue
-            if gold - info.cost < max(reserve, min(self.keep, gold)):
-                continue
-            if not roster.free_bench() and len(roster.copies(name, 1)) < 2:
-                continue
-            self.bought.add(k)
-            return Action('buy', i, f'plan: buy {name} (before the Wisp: its effect may refresh the shop)')
-        return None
 
     PAIR_HOLD = 3        # ticks a roll-down waits for such a give's slot to read
 
@@ -4393,7 +4206,8 @@ class RoundPlan:
         """A buy the board needs is in the shop but the bench is full or the gold short: the sells go first."""
         cost = 0
         for k, name in enumerate(self.to_buy):
-            if k in self.bought or name not in need or name not in (scr.shop or []):
+            if (k in self.bought or name not in need or name not in (scr.shop or [])
+                    or CATALOG.unit(name) is None):         # a special shop card is no board need
                 continue
             cost += CATALOG.unit(name).cost
             if not roster.free_bench() and len(roster.copies(name, 1)) < 2:
@@ -4499,14 +4313,20 @@ class RoundPlan:
                 continue
             if not getattr(scr, 'shop_visible', True) or (scr.gold is None and self.last_gold is None):
                 return None
-            i = next((j for j in range(5) if scr.shop[j] == name), None)
+            if name in load().shop_cards:
+                card_slot = next(((i, card) for i, card in getattr(scr, 'specials', {}).items()
+                                  if card.name == name and card.cost is not None), None)
+                i, card = card_slot if card_slot else (None, None)
+            else:
+                i, card = next((j for j in range(5) if scr.shop[j] == name), None), None
             if i is None:
                 self.buy_misses[k] = self.buy_misses.get(k, 0) + 1
                 if self.buy_misses[k] >= 4:
                     self.bought.add(k)
                     self.failed.append(f'buy {name}: not in the shop')
                 continue
-            if gold - CATALOG.unit(name).cost < min(self.keep, gold):
+            cost = card.cost if card else CATALOG.unit(name).cost
+            if gold < cost or gold - cost < min(self.keep, gold):
                 self.bought.add(k)
                 self.failed.append(f'buy {name}: gold {gold} is below the floor')
                 continue
@@ -4517,7 +4337,10 @@ class RoundPlan:
                 self.failed.append(f'buy {name}: the bench is full (9/9) - sell a unit first in the same plan')
                 continue
             self.bought.add(k)
-            return Action('buy', i, f'plan: buy {name}')
+            action = Action('buy', i, f'plan: buy {name}')
+            if card:
+                action.card = card
+            return action
         return None
 
     def _level(self, gold, scr=None, roster=None):
@@ -4927,7 +4750,8 @@ class RoundPlan:
         # game 78 S3-H1: an unread Hand of Justice on Murkwolf froze every give of the plan for rounds - 2-5 to 3-2,
         # 3-5 on - Bow and Gloves for a readable Cinderling among them)
         wait = set(self.p.get('_item_reconcile') or [])
-        involved = lambda e: bool(wait) and isinstance(e, dict) and (e.get('id') in wait or e.get('from') in wait)
+        involved = lambda e: bool(wait) and isinstance(e, dict) and (e.get('id') in wait or e.get('from') in wait) \
+            and (not is_reusable(e.get('component')) or is_remover(e.get('component')))
         # first the Removers / Reforgers (they return items to the bench), then the hand-outs. gives_only: in the
         # fight, where a give finds its unit by reading it, but a Remover/Reforger waits for the units to stand still
         if scr.items is None:
@@ -5034,10 +4858,15 @@ class RoundPlan:
                 # three searches after next_round plans, 4-2 Brambleback twice) - given in the next planning phase
                 continue
             name = e.get('component')
-            if gives_only and str(name or '').startswith('Alpha Mark'):
-                continue                        # the game only accepts changing the Alpha in planning
-            bench = list(scr.items or [])
             base = lambda n: re.sub(r'\s*\(.*$', '', n or '')
+            if is_reusable(name):
+                if u and base(name) in u.marks:
+                    self.itemised.add(key)
+                    self.done.append(f'{u} is already marked by {name}')
+                    continue
+                if gives_only:
+                    continue
+            bench = list(scr.items or [])
             if 'from' in e and ('strip', e['from'], 'remover') not in self.itemised:
                 continue                         # a transfer: its source's items come off first
             slot = next((k for k, it in enumerate(bench) if it and base(it) == base(name)), None)
@@ -5117,55 +4946,6 @@ class RoundPlan:
         return Action('level', n, f'plan: last life (a loss ends the game): level {level + 1} first ({xp[0]}/{xp[1]} XP, '
                                   f'{4 * n} gold) - a slot and the next level odds - then all the gold rolls')
 
-    WISP_PAIRS = 3       # comp units two copies short of their next star that make one level-7 reroll worth it
-
-    def _wisp_reroll(self, scr, roster, gold):
-        """One reroll at once, once a planning phase, when the shop shows no Wisp (the owner, game 74b): from stage 6
-        or with the comp's final board fielded ("when the comp is finished built or in stage 6, when there is no wisp in
-        the shop, the instant action is to reroll once to get wisp, not wait for 10 s for other things"), and at the
-        level below the comp's roll level from stage 4 when WISP_PAIRS or more comp units are two copies short of their
-        next star (4-2: "should reroll once, to 1. get wisp, 2. a lot of the champions are two copies ... reroll once
-        during this situation is the best play") - the one reroll comp_rules.roll_level lets through. -> the roll or
-        None."""
-        if getattr(self, 'wisp_rerolled', False) or self.carry or gold < 2 or not getattr(scr, 'shop_visible', True):
-            return None
-        raw, names = list(getattr(scr, 'shop_raw', None) or []), list(getattr(scr, 'shop', None) or [])
-        if not any(raw) or any(r and not (names[i] if i < len(names) else None) for i, r in enumerate(raw)):
-            return None                          # unread, or a Wisp is there already
-        try:
-            stage_n = int(str(self.stage).split('-')[0])
-        except ValueError:
-            return None
-        from tft_player.comp_rules import roll_level
-        from tft_player import item_plan
-        comp = _fixed_comp()
-        level, low = getattr(scr, 'level', None), roll_level()
-        if low and isinstance(level, int) and level >= low or self.stage in _WISP_REROLLED:
-            # from the roll level the executor's Wisp roll is the round's (Player.executor_roll, the owner's x29.7 and
-            # x30.14); and one a planning phase, not one a plan (game 79 7-1: each update rolled again - the shop
-            # with Taric and Gnar was rolled away after the round's Wisp was bought)
-            return None
-        fielded = {u.name for u in roster.board()}
-        done = comp is not None and bool(getattr(comp, 'units', None)) and set(comp.units) <= fielded
-        why = None
-        if stage_n >= 6 or done:
-            why = 'stage 6' if stage_n >= 6 else 'the final board fielded'
-        elif low and level == low - 1 and stage_n >= 4:
-            ip = item_plan.plan_for(getattr(comp, 'name', None)) or {}
-            copies = Counter((u.name, u.star or 1) for u in roster.units if u.name and not u.missing
-                             and (u.star or 1) < 3 and (comp is None or item_plan.comp_unit(u.name, ip)))
-            pairs = [n for (n, _), c in copies.items() if c == 2]
-            if len(pairs) >= self.WISP_PAIRS:
-                why = f"level {level} with {len(pairs)} pairs ({', '.join(sorted(pairs))})"
-        if why is None:
-            return None
-        self.wisp_rerolled = True
-        _WISP_REROLLED.add(self.stage)
-        buy = [n for n in (getattr(comp, 'units', None) or ()) if CATALOG.unit(n)]
-        spec = {'buy': buy, 'targets': {}, 'floor': 0, 'floor_set': False, 'times': 1, 'stop_when': [],
-                'wisps': 'ask', 'keep': self.protected_ids(), 'sell_others': False, 'one_roll': True,
-                'skip_fives': bool(self.p.get('skip_fives'))}
-        return Action('rolldown', spec, f'one reroll for a Wisp (none in the shop; {why}) - the owner rule')
 
     def _all_in_roll(self):
         """The last life's roll-down (all_in): the plan's rolls in one, to 0 gold - its buy lists (the comp's auto-buy
@@ -5173,16 +4953,11 @@ class RoundPlan:
         self.all_in_done, self.all_in_field = True, False
         rolls = [r for r in (self.p.get('roll_n'), self.p.get('fast_rr'), self.p.get('roll')) if isinstance(r, dict)]
         self.rolln_done = self.fast_done = True          # the plan's own rolls are this one
-        try:
-            stage_n = int(str(self.stage).split('-')[0])
-        except ValueError:
-            stage_n = 0
         targets = {}
         for r in rolls:
             targets.update(buy_targets(r.get('buy')))
         spec = {'buy': list(dict.fromkeys(n for r in rolls for n in r.get('buy') or [] if CATALOG.unit(n))),
-                'targets': targets, 'floor': 0, 'floor_set': True, 'stop_when': [],
-                'wisps': 'auto' if stage_n >= 4 else 'first', 'sell_others': True,
+                'targets': targets, 'floor': 0, 'floor_set': True, 'stop_when': [], 'sell_others': True,
                 'keep': {k for r in rolls for k in r.get('keep') or [] if isinstance(k, int)} | self.protected_ids(),
                 'skip_fives': bool(self.p.get('skip_fives')), 'ahead': getattr(self, 'pre', None) is not None,
                 'all_in': True}
@@ -5204,47 +4979,19 @@ class RoundPlan:
                     f'now; the comp rule)')
         return None
 
-    def _wisp_gate(self):
-        """The Wisps this plan buys before its roll (the owner, game 74 x25.6: "If wisp not bought, the following actions
-        (reroll) should not follow" - 3-6's plan bought Search Party and rolled; it came after the fight began, the
-        Wisp was gone and 8 rolls ran): 'go' (none, or all bought), 'wait' (still to buy), 'lost' (the fight began, the
-        slot shows another card, or the buy failed) -> (state, the Wisps not bought)."""
-        bought = getattr(self, 'wisp_bought', set())
-        want = [w for w in self.p.get('wisps') or [] if isinstance(w, dict) and w.get('buy')
-                and isinstance(w.get('slot'), int) and 0 <= w['slot'] < 5 and w['slot'] not in bought]
-        if not want:
-            return 'go', []
-        names = [str(w.get('name') or f"in shop slot {w['slot']}") for w in want]
-        seen = getattr(self, 'shop_seen', None) or [None] * 5
-        for w in want:
-            card = seen[w['slot']]
-            if (getattr(self, 'combat', False) or w['slot'] in getattr(self, 'wisp_failed', set())
-                    or card and w.get('name') and not same_wisp(w['name'], card)):
-                return 'lost', names
-        return 'wait', names
-
     def _rolldown(self, gold):
         """Roll-downs run as ONE scripted action (player.run_rolldown): D, wait for the cards, read the
         shop only, buy targets, repeat - no full screen read between rolls (run26: 1.9 s per roll; ~0.5 s now)."""
-        if getattr(self, 'hold_roll', False):
-            return None                          # a Wisp question is open: its answer may change the shop
         if self.roll_pending():
-            gate, wisps = self._wisp_gate()
             stop = self._roll_level_stop()
-            if stop is None and gate == 'lost':
-                stop = (f"roll: not run - it came after the Wisp {', '.join(wisps)} in your plan, which was not bought "
-                        f"(a plan's roll follows its Wisp buy, the owner's rule)")
             if stop is not None:
                 self.rolln_done = self.fast_done = True
                 if stop not in self.failed:
                     self.failed.append(stop)
                 return None
-            if gate == 'wait':
-                return None                      # the plan's Wisp first: its roll comes after the buy
-        combat = getattr(self, 'combat', False)
         rn = self.p.get('roll_n')
         if isinstance(rn, dict) and not self.rolln_done:
-            # reroll n times; a Wisp in a new shop stops it (the model is asked), then the rest goes on
+            # Execute the remaining rerolls.
             left = self.rolls_left if self.rolls_left is not None else int(rn.get('times') or 0)
             if left <= 0:
                 self.rolln_done = True
@@ -5256,18 +5003,10 @@ class RoundPlan:
                 spec = {'buy': [n for n in rn.get('buy') or [] if CATALOG.unit(n)],
                         'floor': int(self.p.get('keep_gold') or 0), 'floor_set': self.p.get('keep_gold') is not None,
                         'targets': buy_targets(rn.get('buy')),
-                        'times': left, 'stop_when': [], 'wisps': False if combat else 'ask',
+                        'times': left, 'stop_when': [],
                         'keep': self.protected_ids(), 'sell_others': bool(rn.get('sell_others')),
                         'skip_fives': bool(self.p.get('skip_fives'))}
                 return Action('rolldown', spec, f"plan: roll x{left} for {', '.join(spec['buy']) or 'nothing'}")
-        try:
-            stage_n = int(str(self.stage).split('-')[0])
-        except ValueError:
-            stage_n = 0
-        # fast roll-down: every Wisp bought on the spot, no question - from stage 4 (the user: the harmful
-        # ones do not appear from then on); earlier, only the first Wisp a roll brings up (the user, 2026-10-12:
-        # "auto buy the first one" - run 20261012-072956 3-6 rolled past five)
-        auto = False if combat else 'auto' if stage_n >= 4 else 'first'
         roll = self.p.get('roll') or {}
         fr = self.p.get('fast_rr')
         if not self.fast_done and (isinstance(fr, dict) or isinstance(roll.get('down_to'), (int, float))):
@@ -5277,13 +5016,13 @@ class RoundPlan:
                         'targets': buy_targets(fr.get('buy')),
                         'floor': int(fr.get('gold_floor') or 0), 'floor_set': fr.get('gold_floor') is not None,
                         'stop_when': fr.get('stop_when') or [],
-                        'wisps': auto, 'sell_others': fr.get('sell_others', True) is not False,
+                        'sell_others': fr.get('sell_others', True) is not False,
                         'keep': {k for k in fr.get('keep') or [] if isinstance(k, int)} | self.protected_ids(),
                         'ahead': getattr(self, 'pre', None) is not None}
             else:
                 spec = {'buy': [n for n in roll.get('buy') or [] if CATALOG.unit(n)],
                         'targets': buy_targets(roll.get('buy')),
-                        'floor': int(roll['down_to']), 'floor_set': True, 'stop_when': [], 'wisps': auto,
+                        'floor': int(roll['down_to']), 'floor_set': True, 'stop_when': [],
                         'keep': self.protected_ids(), 'sell_others': roll.get('sell_others', True) is not False,
                         'ahead': getattr(self, 'pre', None) is not None}
             spec['skip_fives'] = bool(self.p.get('skip_fives'))

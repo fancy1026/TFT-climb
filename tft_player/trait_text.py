@@ -1,94 +1,20 @@
-"""Trait effects with their numbers, from the CommunityDragon game data (data/sources/cdragon-tft-*.json).
-
-The description's @Tokens@ are filled from each level's variables; a variable stored under a hash is
-found by its name's FNV-1a hash ('ADAPGain' -> {0412779a}).
-
-    trait_line('Lunar', 2)  ->  'Lunar 2: Lunar champions and adjacent allies gain ... | levels: (2) 7% AS, ...'
-"""
+"""Trait effects and breakpoints from the MetaTFT game lookup."""
 from __future__ import annotations
 
-import json
 import re
 from functools import lru_cache
-from pathlib import Path
 
-SOURCES = Path(__file__).resolve().parent.parent / 'data' / 'sources'
-SET = '18'
-ICONS = {'AS': 'AS', 'AP': 'AP', 'AD': 'AD', 'Health': 'HP', 'Armor': 'Armor', 'MR': 'MR', 'Mana': 'Mana',
-         'Crit': 'Crit', 'CritChance': 'Crit Chance', 'CritDamage': 'Crit Damage', 'DA': 'Damage Amp',
-         'Durability': 'Durability', 'Omnivamp': 'Omnivamp', 'SV': 'Omnivamp', 'Range': 'Range'}
-
-
-def _fnv(name):
-    h = 0x811c9dc5
-    for c in name.lower().encode():
-        h = ((h ^ c) * 0x01000193) & 0xffffffff
-    return '{%08x}' % h
+from tft_player.gamedata import load
 
 
 @lru_cache(maxsize=1)
 def _traits():
-    src = sorted(SOURCES.glob('cdragon-tft-*.json'))[-1]
-    d = json.loads(src.read_text(encoding='utf-8'))
-    traits = {t['name']: t for t in d['sets'][SET]['traits']}
-    from tft_player.patch_data import current_overrides
-    for name, levels in current_overrides().get('trait_variables', {}).items():
-        for effect in traits[name]['effects']:
-            effect['variables'].update(levels.get(str(effect['minUnits']), {}))
-    return traits
-
-
-# Choices a trait offers that the game data leaves undescribed ("Choose one of four Primal Blessings").
-# Source: wiki.leagueoflegends.com/en-us/TFT:Primal (checked 2026-10-07; run 221257 3-7: the model guessed
-# which blessing was which from the card names alone).
-CHOICES = {
-    'Primal': ('one Blessing at 2 Primal, a second at 4 (Beast Within also grants a second): '
-               'Blessing of the Turtle - your team heals 4% of max Health every 4 seconds; '
-               'Blessing of the Bear - Primal damage executes enemies below 12% Health; '
-               'Blessing of the Tiger - after 6 seconds, Primal champions gain 35% Attack Speed and your team 15%; '
-               'Blessing of the Phoenix - every 15 Primal takedowns, gain a component (max 4)'),
-    # game data (Rival): "Takedowns evolve Kha'Zix, permanently granting him your choice of ..." (run 185805 2-5:
-    # the evolution choice went unseen)
-    'Rival': ("Kha'Zix evolves after takedowns: choose one trait he gains permanently - Executioner, Rapidfire, "
-              "Ravager or Spellweaver"),
-    # game data: "Choose a bounty ... Upon completing a bounty, choose another." - the bounties and rewards from
-    # metatft.com/tables/draven-bounties (checked 2026-10-13): 3 offered, 2 standard and 1 hard (lolchess/wiki)
-    # the user's screenshot (2026-10-13): "Choose One" with two cards - convert the Essence to loot (its estimated
-    # value in gold) or continue to the next threshold
-    'Coven': ('at each threshold (40, 85, 130, 185, 250, 365, 500, 650, 800 Essence) a "Choose One" screen offers '
-              'two cards: "Convert <n> Essence to loot" (with its estimated value in gold) or "Continue gathering '
-              'Essence" (next threshold shown). Converting spends the Essence; each later reward needs more.'),
-    'Bounty Seeker': ('3 bounties offered (2 standard, 1 hard); your strongest Draven works on the chosen one, then '
-                      'you choose again. Standard: attacks 60 times -> 1 random 5-cost champion; casts 6 times -> 2 '
-                      'random 4-cost champions; deals 10000 damage -> 7 gold; deals at least 10000 damage in one '
-                      'player combat -> 15 gold; gets 8 kills -> 12 gold; deals the most damage on your team in '
-                      'combat -> 2 shop rerolls; gets 14 takedowns -> 10 XP. Hard: casts 8 times -> 6 shop rerolls; '
-                      'deals 35000 damage -> 1 B.F. Sword; gets 15 kills -> 1 random completed item; survives 3 '
-                      'player combats -> 2 random components'),
-}
-
-
-# Card titles of trait choice screens other than trait names (screenshots from the user, 2026-10-13): Coven's two
-# cards ("Convert 250 Essence to loot / Est. Value: 40g", "Continue gathering Essence / Next Threshold: 365" - the
-# numbers change, names are matched without digits) and Draven's bounty cards ("Bounty: Draven attacks 50 times.
-# Reward: 1 random 5-cost champion").
-CARD_NAMES = ['Convert Essence to loot', 'Continue gathering Essence',
-              'Bounty: Draven attacks 60 times. Reward: 1 random 5-cost champion',
-              'Bounty: Draven casts 6 times. Reward: 2 random 4-cost champions',
-              'Bounty: Draven deals 10000 damage. Reward: 7 gold',
-              'Bounty: Draven deals at least 10000 damage in one player combat. Reward: 15 gold',
-              'Bounty: Draven gets 8 kills. Reward: 12 gold',
-              'Bounty: Draven deals the most damage on your team in combat. Reward: 2 shop rerolls',
-              'Bounty: Draven gets 14 takedowns. Reward: 10 XP',
-              'Bounty: Draven casts 8 times. Reward: 6 shop rerolls',
-              'Bounty: Draven deals 35000 damage. Reward: 1 B.F. Sword',
-              'Bounty: Draven gets 15 kills. Reward: 1 random completed item',
-              'Bounty: Draven survives 3 player combats. Reward: 2 random components']
+    return {trait['name']: trait for trait in load().traits}
 
 
 def choice_names():
-    """Names that appear on trait-choice cards: every trait, the Primal Blessings, Coven's and Draven's cards."""
-    return sorted(set(_traits()) | set(re.findall(r'Blessing of the \w+', CHOICES['Primal'])) | set(CARD_NAMES))
+    """Known trait titles for choice screens."""
+    return sorted(_traits())
 
 
 def trait_name(api_name):
@@ -98,62 +24,30 @@ def trait_name(api_name):
     return {key(t.get('apiName') or ''): n for n, t in _traits().items()}.get(key(api_name))
 
 
-def choices_text(traits):
-    """'- Primal: one Blessing at 2 ...' lines for the traits in `traits` that offer a choice."""
-    return '\n'.join(f'- {t}: {CHOICES[t]}' for t in dict.fromkeys(traits) if t in CHOICES)
-
-
-def _num(v):
-    v = round(v, 2)
-    return str(int(v)) if v == int(v) else f'{v:g}'
-
-
-def _fill(text, eff):
-    def tok(m):
-        name, mul = m.group(1), m.group(2)
-        if name == 'MinUnits':
-            return str(eff.get('minUnits', ''))
-        var = {k.lower(): x for k, x in (eff.get('variables') or {}).items()}     # 'ASperAttack' vs '@ASPerAttack@'
-        v = var.get(name.lower(), var.get(_fnv(name)))
-        if v is None:
-            return '?'
-        return _num(v * float(mul)) if mul else _num(v)
-    text = re.sub(r'@([A-Za-z0-9_]+)(?:\*([\d.]+))?@', tok, text)
-    text = re.sub(r'%i:scale(\w+)%', lambda m: ICONS.get(m.group(1), m.group(1)), text)
-    return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', text)).strip()
-
 
 def _effects(name):
-    t = _traits().get(name)
-    return sorted((e for e in (t or {}).get('effects') or [] if e.get('minUnits') is not None), key=lambda e: e['minUnits'])
+    return sorted(_traits().get(name, {}).get('effects') or (), key=lambda row: row[0])
 
 
 def trait_effects(name):
-    """'<what it does> | levels: (2) ...; (3) ...' with the game data's numbers (None if unknown)."""
-    t = _traits().get(name)
-    if not t:
+    """The trait tooltip with all its breakpoint effects, or None for an unknown trait."""
+    trait = _traits().get(name)
+    if trait is None:
         return None
-    effs = _effects(name)
-    desc = t.get('desc') or ''
-    rows = re.findall(r'<row>(.*?)</row>', desc, re.S)
-    intro = re.sub(r'<row>.*?</row>', '', desc, flags=re.S).replace('<br>', ' ')
-    out = _fill(intro, effs[0] if effs else {})
-    if rows and effs:
-        out += ' | levels: ' + '; '.join(_fill(r, e) for r, e in zip(rows, effs))
+    rows = [text for _, text in _effects(name) if text]
+    out = trait['desc']
+    if rows:
+        out += ' | levels: ' + ' | '.join(rows)
     from tft_player.patch_data import with_note
     return with_note('traits', name, out)
 
 
 def level_effect(name, count):
-    """The game data's text of the level a trait has at this count ('175 HP'), or None if inactive/unknown."""
-    t = _traits().get(name)
-    effs = _effects(name)
-    rows = re.findall(r'<row>(.*?)</row>', (t or {}).get('desc') or '', re.S)
-    now = max((e['minUnits'] for e in effs if e['minUnits'] <= count), default=None)
-    for r, e in zip(rows, effs):
-        if e['minUnits'] == now:
-            return re.sub(r'^\(\d+\)\s*', '', re.sub(r'<[^>]+>', '', _fill(r, e))).strip(' ;') or None
-    return None
+    """The active breakpoint description, or None if inactive or unavailable."""
+    levels = [(n, text) for n, text in _effects(name) if n <= count]
+    if not levels:
+        return None
+    return '; '.join(re.sub(r'^\(\d+\)\s*', '', text) for n, text in levels if n == levels[-1][0] and text) or None
 
 
 def trait_line(name, count):
@@ -161,21 +55,12 @@ def trait_line(name, count):
     if name not in _traits():
         return None
     out = f'{name} {count}: {trait_effects(name)}'
-    effs = _effects(name)
-    steps = [e['minUnits'] for e in effs]
+    steps = sorted({n for n, _ in _effects(name)})
     now = max((s for s in steps if s <= count), default=None)
     nxt = min((s for s in steps if s > count), default=None)
     out += f" | now: {now if now else 'inactive'}" + (f', next: {nxt}' if nxt else ', top level')
-    return out + WHERE.get(name, '')
+    return out
 
-
-# where on our board a trait's effect happens - what the trait text does not say (the user, 2026-10-10;
-# hexes as [row, col], row 0 the back row next to the bench)
-WHERE = {'Blackthorn': ' | the Blackthorn hex is [1, 3] (the centre of the board)',
-         # the user, 2026-10-13 (screenshot): grown hexes show on our board by colour and look
-         'Greenfather': (' | grown hex bonuses (hex locations not read): rock = bonus Armor and Magic Resist, '
-                         'water (lily pads) = bonus Mana Regen, flowers = bonus Attack Speed; other biomes have more '
-                         'kinds; the God-Willow is the last one, at the centre. The unit standing on one gets it')}
 
 
 # -- champion rules the trait texts state (team slots, bonus trait counts, evolutions) -------------------------

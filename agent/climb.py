@@ -328,12 +328,13 @@ def record_game(rec, cfg, n, before):
     run = run_dir.name
     place = rec.get('placement') or rec.get('placement_screen') or end_screen_place(run_dir)
     after = None
-    for _ in range(12):                      # LP shows up a little after the game
-        after = rank()
-        if after and before and (after.get('wins'), after.get('losses'), after.get('lp')) != \
-                (before.get('wins'), before.get('losses'), before.get('lp')):
-            break
-        time.sleep(10)
+    if cfg.get('queue', 'ranked') == 'ranked':
+        for _ in range(12):                      # LP shows up a little after the game
+            after = rank()
+            if after and before and (after.get('wins'), after.get('losses'), after.get('lp')) != \
+                    (before.get('wins'), before.get('losses'), before.get('lp')):
+                break
+            time.sleep(10)
     row = {'n': n, 'run': run, 'when': datetime.now().strftime('%Y-%m-%d %H:%M'), 'comp': cfg['comp'],
            'comp_played': rec.get('comp_name'),
            'model': rec.get('model') or cfg['model'], 'effort': rec.get('effort') or cfg['effort'],
@@ -557,6 +558,7 @@ def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
     log = REVIEWS / f'{tag}-{role}.jsonl'
     model, effort = backends.choose(cfg.get('coach_model', 'codex:gpt-6.1-sol'), cfg.get('coach_effort', 'high'), cfg)
     codex = model.startswith('codex:')                   # "codex:<model>": Codex on the ChatGPT login, full access here
+    agy = backends.is_agy(model)                         # "agy:<model>": Antigravity CLI, full access here
     editor = role == 'harness_fixer'
     prev = editor_resume(model) if editor and codex and not _fresh else None
     taken = (load_json(EDITOR_THREAD) or {}).get('gate_failed') if editor else None
@@ -577,6 +579,9 @@ def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
         if codex_service_tier():
             cmd += ['-c', f'service_tier="{codex_service_tier()}"']
         cmd += ['resume', prev['thread'], '--', '-'] if prev else ['-']
+    elif agy:
+        cmd = [backends.agy_cli(), '--model', backends.agy_model(model, effort),
+               '--dangerously-skip-permissions', '--output-format', 'stream-json']
     else:
         cmd = [claude_cli(), '-p', prompt, '--model', backends.cli_model(model), '--effort', effort, '--output-format',
                'stream-json', '--verbose', '--permission-mode', 'bypassPermissions']
@@ -587,10 +592,10 @@ def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
     say(f'{role}: {tag} ({model} {effort}) ...')
     t0, final = time.time(), None
     with open(log, 'w', encoding='utf-8') as f:
-        p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE if codex else subprocess.DEVNULL,
+        p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE if (codex or agy) else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
                              errors='replace', env=env)
-        if codex:
+        if codex or agy:
             p.stdin.write(prompt)
             p.stdin.close()
         try:
@@ -608,12 +613,23 @@ def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
                             final = {'result': item.get('text') or ''}
                     except ValueError:
                         pass
+                elif agy and '"result"' in line and line.lstrip().startswith('{'):
+                    try:
+                        ev = json.loads(line)
+                        if ev.get('event') == 'result':
+                            r = ev.get('result') or {}
+                            final = {'result': r.get('response') or '', 'status': r.get('status'),
+                                     'error': r.get('error')}
+                    except ValueError:
+                        pass
                 if time.time() - t0 > COACH_TIMEOUT:
                     say(f'{role}: out of time, stopped')
                     break
         finally:
             if p.poll() is None:
                 subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
+    if agy and (final or {}).get('status') == 'ERROR':
+        say(f"{role}: agy error: {(final or {}).get('error')}")
     text = (final or {}).get('result') or ''
     summary = None
     try:
@@ -1717,7 +1733,7 @@ def quick_after(row, cfg):
                f"errors). Code's execution grade of every action: "
                f"{json.dumps({k: grade.get(k) for k in ('faults', 'numbers')})}. List only large errors: a decision "
                f"or action that cost a fight or more, or a stage's strength - a planned or owned unit not fielded, "
-               f"items not given or given to the wrong unit, a wrong sell, a level, roll or Wisp buy the plan made that "
+               f"items not given or given to the wrong unit, a wrong sell, a level or roll the plan made that "
                f"did not happen, a stall or crash, the carousel taking the wrong item, a FIRST RULE broken. No strategy "
                f"opinions and no small mistakes: those wait for the full review. For each: the rounds, what happened, "
                f"the cause (harness = the code did not do what was decided; information = the player was not shown "
@@ -2231,6 +2247,9 @@ def choose_comp(did_work):
     cfg = config()
     if cfg.get('comp') == 'flex':                    # the set (agent/config.json "flex"): chosen in the game
         return 'flex' if len((cfg.get('flex') or {}).get('comps') or []) >= 2 else None
+    if cfg.get('queue', 'ranked') != 'ranked':       # Normal queue: play the configured comp without requiring pro VODs
+        from tft_player.meta import META
+        return cfg['comp'] if cfg.get('comp') and META.by_name(cfg['comp']) else None
     ch = comp_select.choose(cfg.get('comp'))
     if ch['focus'] and ch['focus'] != cfg.get('comp'):
         say(f"framework: the comp changes from {cfg.get('comp')} to {ch['focus']} (no longer S or A, or no strong "

@@ -40,9 +40,14 @@ reload()
 
 
 def trait_of(item):
-    """'Lunar Emblem' -> 'Lunar'; None for anything else."""
+    """'Lunar Emblem' -> 'Lunar'; None for anything else. The catalogue's spelling of the trait: an emblem's name can
+    differ from it ("IllBeats Emblem" gives Illbeats, Set 19)."""
     item = str(item or '')
-    return item[:-len(' Emblem')] if item.endswith(' Emblem') else None
+    if not item.endswith(' Emblem'):
+        return None
+    name = item[:-len(' Emblem')]
+    key = lambda s: ''.join(ch for ch in s.lower() if ch.isalnum())
+    return next((t for t in CATALOG.traits if key(t) == key(name)), name)
 
 
 def is_emblem_item(item):

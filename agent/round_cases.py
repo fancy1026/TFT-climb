@@ -59,15 +59,15 @@ FIELDS = {
              "places) - e.g. 'Taric' in board",
     'stars': '{name: star} of the fielded units',
     'traits': "{trait: count} of the fielded units, each champion once (the game's count)",
-    'steps': "{trait: the active step} - e.g. steps.get('Riftbeast') == 7",
+    'steps': "{trait: the active step} - e.g. steps.get('Heartsteel') == 5",
     'no_tier': 'fielded units outside the comp trait that complete no trait tier with the rest',
-    'idle': "fielded units whose leaving changes no active step (a Riftbeast past a step, a unit whose traits stay "
+    'idle': "fielded units whose leaving changes no active step (a unit past a trait step, a unit whose traits stay "
             "inactive, a second copy)",
     'second_copies': 'names fielded twice', 'bench': 'names on the bench after the plan',
     'bought': 'names bought this round (the plan and the executor: auto-buy, level-8 adds)',
     'sold': 'names sold (the plan and the executor)', 'level_ups': "XP buys the plan orders (0 when none)",
     'level_held': 'the executor holds the plan\'s XP buys this round (True/False; None without XP buys)',
-    'rolls': 'the plan or the executor rolls this round', 'wisp_waits': "the round's Wisp roll waits for the plan's buys",
+    'rolls': 'the plan or the executor rolls this round',
     'executor': "the executor's own steps, in order (strings)", 'plan_steps': "the plan's steps (strings)",
     'notes': "the comp rules' notes on the plan (strings)", 'rejected': 'the plan check\'s errors (strings)',
     'swap_target': 'setup board_full: the unit the deployment swaps out (name), or None',
@@ -226,15 +226,11 @@ def state_of(prompt, rnd):
     for k, name in re.findall(r"slot (\d+): ([A-Z][A-Za-z'\.\- ]*?)(?= \(| \[|, slot |$)", line):
         if int(k) < 20:
             st.items[int(k)] = name.strip()
-    for k, body in re.findall(r'^  slot (\d): (.+)$', prompt.split('\nShop:\n', 1)[-1].split('\nWisp in shop', 1)[0],
-                              re.M):
-        w = re.match(r"WISP '([^']+)'", body)
-        if w:
-            st.shop_raw[int(k)] = w.group(1)
-        else:
-            n = body.split(' (')[0]
-            st.shop[int(k)] = n if CATALOG.unit(n) else None
-            st.shop_raw[int(k)] = n
+    shop_m = re.search(r'\nShop:\n((?:  slot \d:[^\n]*\n?)*)', prompt)
+    for k, body in re.findall(r'^  slot (\d): (.+)$', shop_m.group(1) if shop_m else '', re.M):
+        n = body.split(' (')[0]
+        st.shop[int(k)] = n if CATALOG.unit(n) else None
+        st.shop_raw[int(k)] = n
     m = re.search(r'Auto-buy: (.+?)(?:\n|$)', prompt)
     for n, s in re.findall(r"([A-Z][A-Za-z' ]+?) to (\d)\*", m.group(1) if m else ''):
         st.auto_buy[n.strip()] = int(s)
@@ -343,9 +339,7 @@ def player_stub(st):
     p = Player.__new__(Player)
     p.roster, p.bench_items, p.round_plan, p.handover_rp = st.roster, list(st.items), None, None
     p.brain = SimpleNamespace(protected=set(), plan=None, status={}, failed={})
-    p.wisps_bought, p.auto_buy, p.auto_sell, p.auto_tries = {}, dict(st.auto_buy), False, {}
-    p.wisp_flag = {'combat': 'buy', 'economy': 'skip'} if st.stage and st.stage >= '4-2' else None
-    p._wisp_flag_set = bool(p.wisp_flag)
+    p.auto_buy, p.auto_sell, p.auto_tries = dict(st.auto_buy), False, {}
     p.last_level, p._level_floor = st.level, 1
     p.plan_pending, p.item_finals, p.named_next = False, [], set()
     p.log = lambda **k: None
@@ -365,13 +359,6 @@ def executor_steps(st, plan):
     p = player_stub(st)
     has = lambda name: callable(getattr(Player, name, None))     # noqa: E731  (an earlier commit may lack a rule)
     steps = []
-    if has('riftbeast_shop'):
-        Player.riftbeast_shop(p, scr)
-    a = Player.flag_wisp(p, scr, None) if has('flag_wisp') else None
-    if a:
-        steps.append(('wisp', a.why))
-        p.wisps_bought[st.stage] = 1
-        scr.shop_raw[a.arg] = ''
     a = Player.outside_comp_sale(p, scr) if has('outside_comp_sale') else None
     while a and len(steps) < 12:
         steps.append(('sell', f'{a.why.split(":")[0]}: sell {a.arg.name} (unit {a.arg.id})'))
@@ -396,9 +383,6 @@ def executor_steps(st, plan):
     a = Player.executor_roll(p, scr) if has('executor_roll') else None
     if a:
         steps.append(('roll', a.why))
-    elif has('wisp_must') and Player.wisp_must(p, scr) and not any(scr.shop_raw[i] and not scr.shop[i]
-                                                                      for i in range(5)):
-        steps.append(('wait', "the round's Wisp roll waits for the plan's buys"))
     model = []
     if plan:
         unit = {u.id: u for u in st.roster.units}
@@ -441,7 +425,7 @@ def outcome(case, st, answer):
     from tft_player import planner
     from tft_player.catalog import CATALOG
     rnd = case['round'][:3]
-    # a question with no game state (an augment, a Wisp): its answer is no round plan - only its text is checked
+    # a question with no game state (an augment): its answer is no round plan - only its text is checked
     plan = planner.parse(answer) if answer and st.level is not None else None
     errs = []
     if plan:
@@ -510,7 +494,7 @@ def outcome(case, st, answer):
         'bench': bench_names, 'bought': buys + auto,
         'sold': [w for k, w in exe + model if k == 'sell'], 'level_ups': n if isinstance(n, int) else 0,
         'level_held': held, 'rolls': any(k == 'roll' for k, _ in exe + model),
-        'wisp_waits': any(k == 'wait' for k, _ in exe), 'executor': [w for _, w in exe],
+        'executor': [w for _, w in exe],
         'plan_steps': [w for _, w in model], 'notes': [x for _, x in (plan or {}).get('_notes') or []],
         'rejected': [str(e) for e in errs or []], 'swap_target': swap, 'text': answer or '', 'answered': bool(plan)}
 
@@ -557,8 +541,12 @@ def use_game_model():
 def ask_once(text):
     from tft_player import coach
     kind, exe = coach._cli()
-    session = coach._CodexSession() if kind == 'codex' else coach._Session()
-    return session.ask(exe, [{'type': 'text', 'text': text}], timeout=300, raw=True) or ''
+    session = coach._AgySession() if kind == 'agy' else coach._CodexSession() if kind == 'codex' else coach._Session()
+    try:
+        return session.ask(exe, [{'type': 'text', 'text': text}], timeout=300, raw=True) or ''
+    finally:
+        if hasattr(session, 'close'):
+            session.close()
 
 
 def stage_texts(comp, stage=None, text=None):

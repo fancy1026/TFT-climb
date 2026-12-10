@@ -116,6 +116,51 @@ def ask_codex(game, n, sid, text, timeout=300):
     return answer if answer else f'no answer ({(err or "Codex gave none")[-200:]})'
 
 
+def game_session(run):
+    """Backend, model and effort of a recorded game from its log's model_session event."""
+    log = Path(run) / 'log.jsonl'
+    if log.exists():
+        for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
+            if '"model_session"' in line:
+                try:
+                    e = json.loads(line)
+                    if e.get('ev') == 'model_session':
+                        return e
+                except ValueError:
+                    pass
+    return {}
+
+
+def ask_agy(run, calls, n, text, timeout=300):
+    """An Antigravity CLI game: answer in a fresh agy call given call n's saved prompt and answer (transcript untouched)."""
+    sys.path.insert(0, str(ROOT / 'agent'))
+    import backends
+    from tft_player.coach import PLAYER_DIR, REFERENCE
+    sess = game_session(run)
+    cfg = json.loads((ROOT / 'agent' / 'config.json').read_text(encoding='utf-8'))
+    model = sess.get('model') or cfg.get('model', 'agy:gemini-4-neon')
+    effort = sess.get('effort') or cfg.get('effort', 'medium')
+    prompt_text = calls.prompt(n)
+    res = json.loads((calls.calls / f'{n:04d}-result.json').read_text(encoding='utf-8'))
+    full = (f"=== WHAT YOU SAW AT THAT ROUND ===\n{prompt_text}\n\n"
+            f"=== WHAT YOU ANSWERED ===\n{res.get('result') or ''}\n\n"
+            f"=== REVIEW QUESTION ===\n{text}")
+    cmd = [backends.agy_cli(), '--model', backends.agy_model(model, effort),
+           '--dangerously-skip-permissions', '--output-format', 'json']
+    cwd = str(PLAYER_DIR) if PLAYER_DIR.exists() else str(REFERENCE)
+    try:
+        p = subprocess.run(cmd, input=full.encode('utf-8'), capture_output=True, timeout=timeout, cwd=cwd,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        return f'no answer (timed out after {timeout} s)'
+    try:
+        data = json.loads(p.stdout.decode('utf-8', 'replace'))
+    except ValueError:
+        return f'no answer ({(p.stderr or p.stdout).decode("utf-8", "replace")[-200:]})'
+    resp = (data.get('response') or '').strip()
+    return resp if resp else f"no answer ({(data.get('error') or 'agy gave none')[-200:]})"
+
+
 def ask(run, rnd, question, timeout=300):
     calls = Calls(run)
     n = stage_call(calls, rnd)
@@ -124,10 +169,13 @@ def ask(run, rnd, question, timeout=300):
     r = json.loads((calls.calls / f'{n:04d}-result.json').read_text(encoding='utf-8'))
     text = (f'A question from the review of this game, after it ended (round {rnd}). Answer from what you saw and '
             f'decided then; say where you are unsure. No plan is needed.\n\n{question}')
-    if r.get('backend') == 'codex':
+    backend = r.get('backend') or game_session(run).get('backend')
+    if backend == 'codex':
         return ask_codex(calls, n, r.get('session_id'), text, timeout)
-    if r.get('backend') not in (None, 'claude'):
-        return f"call {n} played on {r.get('backend')}, which this tool cannot ask again"
+    if backend == 'agy':
+        return ask_agy(run, calls, n, text, timeout)
+    if backend not in (None, 'claude'):
+        return f"call {n} played on {backend}, which this tool cannot ask again"
     game = rd.Game(run)
     sid = r.get('session_id')
     src = game.proj / f'{sid}.jsonl'

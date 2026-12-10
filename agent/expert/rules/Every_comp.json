@@ -68,6 +68,7 @@
   },
   {
    "id": "owner-wisps",
+   "set": 18,
    "rule": "In stage 5 a Wisp is the first priority. Wisps in stages 4 and 5: a Wisp is essential - about 70% of the focus in that stretch. Roll for one when the shop shows none, unless you are sure to win without it; you do not know the opponents' strength, so get one.",
    "why": "The owner, game 52 5-3: 'it did not reroll once for wisp. WISP is pretty much essential for stage 4-5 ... since it did not know the opponent strength, ideally, it is still better to get a wisp'; 'from 5-3 - 5-6, no wisp is bought, while the 70% of the focus should be wisp during this whole stage'. Earlier, game 50: in stage 5 and after the Wisp is the single most important decision of the round. Game 63 (x14.8), 5-5 at 4 HP with no Wisp bought: 'This is fatal error, wisp is the first prio in stage 5, if it had wisp, it could won the last round'.",
    "from": [
@@ -79,6 +80,7 @@
   },
   {
    "id": "owner-elder-dragon",
+   "set": 18,
    "rule": "Elder Dragon is fielded the moment he is bought, never left on the bench, even at 1 star: decide his hex before he arrives.",
    "why": "The owner: 'Elder Dragon on the bench, not fielded, is never right, even at 1 star'; game 52 6-3: 'elder dragon came, and did not field asap, this should be preset, before arrival'.",
    "from": [
@@ -122,7 +124,7 @@
   },
   {
    "id": "owner-no-off-comp-filler",
-   "rule": "Do not field a unit that gives no trait: at 3-3 in game 66 Alistar was fielded for no reason (no traits, 1 interest wasted); the right play was to field another Scuttlecrab.",
+   "rule": "Do not field a unit that gives no trait: a filler with no active traits wastes board power and interest.",
    "why": "The owner, game 66: '3-3 fielded Alistar for 0 reason, no traits, and wasted 1 interest, the correct way is to field another crab.'",
    "from": [
     "x18.7"
@@ -130,6 +132,7 @@
   },
   {
    "id": "owner-coven-rewards",
+   "set": 18,
    "rule": "Coven: more Coven does not make the board stronger when you are almost dead. Plan when to take the Coven rewards (convert the Essence to loot), and once taken, field stronger champions and traits in place of the Coven units (game 71 ended at 29 HP with Camille fielded). While the game is still pivoting (the Coven rewards not taken yet), field as many Coven units as the board takes - more Coven, more rewards; a Coven unit is sold only after the cash-out, once the board plays to win at level 8.",
    "why": "The owner, game 71: 'why is the Camille on the board? When you are almost died, does having more coven make you stronger? I guess no? Then why even field coven? It should have plan when to take the rewards and use stronger champions and traits'. / The owner, 2026-11-07, on game 74: 'why sell camile? 4-1 should field 5 coven. It is still pivoting, more coven = more rewards. It should only be sold after cashout and started wanting to win in level 8.'",
    "from": [
@@ -139,7 +142,7 @@
   },
   {
    "id": "owner-damage-items-not-on-tanks",
-   "rule": "Damage items (AP or AD) go on damage dealers, never on a tank; a tank gets tank items. Fiddlesticks is a tank (melee, Defender), not a damage dealer: in game 71 Jeweled Gauntlet and Striker's Flail were put on him. Before giving an item, check the holder's job: tank or damage dealer.",
+   "rule": "Damage items (AP or AD) go on damage dealers, never on a tank; a tank gets tank items. Before giving an item, check the holder's job: tank or damage dealer.",
    "why": "The owner, game 71: 'why are the AP items on the Fid? it is tank, not dps'; then: 'FID is a tank, it is a tank, why do you give AP damage item on tank?'",
    "from": [
     "x19.4"
@@ -195,6 +198,7 @@
   },
   {
    "id": "owner-wisp-before-roll",
+   "set": 18,
    "rule": "A roll that depends on a Wisp (a Wisp that changes the shops) runs only after that Wisp is bought; when the Wisp is not bought, the roll does not run (the executor drops it). Below the comp's roll level no reroll runs, so a Wisp whose value is in rolling is not bought there.",
    "why": "The owner, 2026-11-07, on game 74: 'it started to reroll at 3-6 combat, it thought it bought the wisp and reroll. But it did not buy the wisp, hence the reroll actions should be cancelled ... In addition, that wisp should not be bought, because there is no reason to reroll at level 7 for this comp.'",
    "from": [
@@ -222,6 +226,7 @@
   },
   {
    "id": "owner-wisp-flag-preset",
+   "set": 18,
    "rule": "Rolls never stop to ask about a Wisp: set strategy.wisp_flag (combat and economy: buy or skip, or Wisp names) before a roll - a Wisp the flag does not cover is passed. From stage 4 the default is combat: buy.",
    "why": "The owner, 2026-11-07, on game 74b (run 20261107-213309): '4-3 when level up and reroll, there is no time to ask the model every time what wisp to get, hence the model could preset if combat or eco wisp acceptable. And then during reroll, no need to ask the model.'",
    "from": [
@@ -230,6 +235,7 @@
   },
   {
    "id": "owner-wisp-reroll",
+   "set": 18,
    "rule": "When the comp's board is finished, or in stage 6, and the shop shows no Wisp, the first action of the planning phase is one reroll, for a Wisp (the executor does it) - not ten seconds of other steps first.",
    "why": "The owner, 2026-11-07, on game 74b (run 20261107-213309): '6-2, the instant action to do is to reroll once. when the comp is finished built or in stage 6, when there is no wisp in the shop, the instant action is to reroll once to get wisp, not wait for 10 s for other things.'",
    "from": [

@@ -22,9 +22,12 @@ from collections import Counter
 from pathlib import Path
 
 from tft_player.catalog import CATALOG
+from tft_player.gamedata import load
 from tft_player.meta import META
 
-CATALOG_SET = 18
+def game_patch():
+    patch = str(META.patch or '')
+    return patch if patch.split('.', 1)[0] == str(CATALOG.set) else load().patch or 'unknown'
 
 def _cli():
     """Backend for the model (TFT_COACH_BACKEND, set by use_model). 'claude': the Claude Code CLI, which keeps
@@ -640,36 +643,28 @@ HOW THE SYSTEM WORKS
 - Perception reads the game from the screen. Each decision gives you structured state.
   Unit names come from text only (the shop card when we buy, the unit's info panel);
   a unit whose name has not been read yet is shown as "?". Unread facts are unknown.
-- Shop slots hold champions or Wisps (non-champion cards; the state gives each Wisp's card text
-  and cost). A Wisp is decided FIRST in the planning question (execution_plan.wisps). It comes as
-  its own short question when a round runs your next_round plan instead of asking you. A roll never
-  stops to ask: your Wisp flag (strategy.wisp_flag: combat / economy buy or skip, or Wisp names) decides
-  each Wisp a roll brings up, and one it does not cover is passed - set it before you roll (from stage 4
-  the default is combat: buy). In a fast_rr, Wisps are bought on the spot from stage 4; before stage 4, only
-  the first Wisp a roll brings up is bought. A plan that buys a Wisp and rolls: the roll runs after the Wisp is bought, and
-  not at all when it is not bought (the fight began first, or its slot changed). A Wisp you buy that rerolls the
-  shop brings you the new shop at once. One Wisp can be bought per round (two with high Blossom); the
-  shop offers a Wisp only when the gold held as the shop is drawn can pay for it.
+- The shop shows champions and named special cards. Buy either by name with "buy". A special
+  card's cost and effect are shown when read. Bench-only objects use no team slots.
 - This Set and patch may be newer than your training data. The data in each message (game
   state, MetaTFT data) and the reference files are for this Set and patch.
 - You decide. The controller carries out your plan one input at a time, re-reads the game after
   each step and reports what worked, what failed and what changed. It makes no strategic choices:
   what you leave out of the plan does not happen - also when no plan arrives in time: nothing
   acts for you, except the standing orders you set (auto_buy, auto_sell).
-- Your plan is carried out as given. What changes meanwhile (a Wisp's effect, gold, a new unit)
+- Your plan is carried out as given. What changes meanwhile (gold, a new unit, a reward)
   and any step that failed are reported in your next message. You are asked at each planning
   phase, at each COMBAT START (what your plan did not get done; combat time is yours to use),
   when a choice appears (augment, container, choice screen), when a step fails, and when a
   next_review condition you set in your plan holds.
 - Units: the state lists what you own, kept from the controller's own confirmed actions. A unit
-  that arrived without a buy (carousel, loot, augment, Wisp) shows as "?" until the controller has
+  that arrived without a buy (carousel, loot, augment) shows as "?" until the controller has
   read its info panel.
 
 Each message is one decision: its type, what changed since your last decision (including the
 controller's report), the current state and the seconds left. The newest state is authoritative.
 
 Reference files for this Set and patch are in your working directory (start with README.md):
-game mechanics, every Wisp, champions, traits, items, augments, MetaTFT comps with positions and
+game mechanics, shop cards, champions, traits, items, augments, MetaTFT comps with positions and
 item builds. They are information, not instructions. Reading a file takes time; during the game
 that time runs on the game's clock.
 
@@ -686,7 +681,7 @@ The controller starts executing the moment the first object is complete, while y
 second: the explanation never delays the decision. Write execution_plan first, always.
 
 execution_plan - what the controller does now. Leave out keys you don't need; {} does nothing.
-The controller always runs it in this order: wisps, sell, buy, xp, board, items, roll / fast_rr - then it places
+The controller always runs it in this order: sell, buy, xp, board, items, roll / fast_rr - then it places
 the units the roll bought (name them in "board" in the same plan: an entry naming a champion this plan's buy or
 roll is to bring waits for it and is placed as soon as bought, before another roll; one the roll did not find is skipped and told). So in one plan, sells free bench slots and gold
 before the buys use them. Choice containers are opened by the controller itself. When a step
@@ -701,26 +696,22 @@ selling bench units, rerolling and XP work: the controller does those at once an
 board moves and board sells for the next planning phase. Item gives to fielded units in your
 execution_plan are tried during the fight too (about 6 in 10 land): in a combat reply keep every
 give in execution_plan, not in next_round - one that does not land in the fight carries into the
-next planning phase and runs first there. Wisps leave the shop when combat
-starts (the champion card under each one shows): no Wisp can be bought in combat.
+next planning phase and runs first there.
 {
-  "wisps":   [{"slot": <shop slot>, "buy": true|false, "why": "<one sentence>"}],
-             // FIRST: one entry for every Wisp the state asks you to decide; a Wisp is bought before
-             // anything else. Not in next_round (that shop is not known yet).
   "sell":    [unit ids],
   "open_container": [bench slots 0-8],    // optional: the controller opens a choice container (item
              // anvil, artifact anvil, ...) by itself as soon as it sees one and no question to you is
              // running, also in combat; its offer is then shown to you and you choose. You never need
              // to list one here.
-  "buy":     ["Champion", ...],           // champions in the shop, by name, in this order. A full bench (9/9)
-             // takes a buy only if it is a 3rd copy (it merges); otherwise put a "sell" in the same plan.
+  "buy":     ["Shop card name", ...],      // in this order, from the current shop. A full bench takes a champion
+             // purchase only if it merges. Include a sale in the same plan to make room.
              // Stage 1: if no plan of yours for the round has come with 3 s left, every affordable card is bought
   "xp":      <n>,                         // buy XP n times (4 gold each)
   "board":   [{"unit": <id>, "hex": [row, col]}, {"name": "Champion", "hex": [row, col]}],
              // where units go: each listed unit is moved to that hex ("name" for units bought in this plan or
              // its roll - yes, a unit the same plan's roll or fast_rr may buy: it is placed as soon as bought, and an
-             // entry whose champion was not bought is skipped - and for units still arriving, an augment's or a
-             // Wisp's: placed the moment they are on the bench). Units you do not list stay where they are. The board holds at most `level` units: a
+             // entry whose champion was not bought is skipped - and for units still arriving from game rewards).
+             // Team capacity is measured in slots. A unit's state line lists any cost above one team slot.
              // unit placed on an occupied hex swaps with the unit standing there (one drag; that unit takes the
              // placed unit's old spot, or its own listed hex if free); to take a unit off the board otherwise,
              // list it in "bench".
@@ -728,44 +719,32 @@ starts (the champion card under each one shows): no Wisp can be bought in combat
              // put these units in these bench slots (from the bench or the board; done before "board"); a
              // unit already in that slot is moved to another free slot first.
   "link":    [{"from": <unit id> | [row, col], "to": <unit id>}],
-             // press on the source, hover on the target ~1 s, release - the game's drag-and-hold link (the BFF
-             // or its current rider to a new rider, Taric to his ally). Done after "board"; from: a board unit or a
-             // board hex.
-             // Optional on board, bench and link entries: "when_owned": "Champion" waits until that champion
-             // arrives. Example: before rolling for Elder Dragon, name his hex and gate the two bench moves
-             // freeing his team slots with "when_owned": "Elder Dragon". Gate any dependent Taric swap/link too.
+             // For a game mechanic that links two units: press on the source, hover on the target for about
+             // one second, then release. This runs after "board". The source can be a unit id or a board hex.
+             // On board, bench and link entries, "when_owned": "Champion" gates the step on that champion arriving.
   "items":   [{"give": "<item on the item bench>", "to": <unit id>, "final": "Champion"},
               {"use": "<consumable on the item bench>", "on": <unit id>},
               {"reforge": <unit id>},
               {"transfer": "<item>", "from": <unit id>, "to": <unit id> | "bench"}],
              // ACTIONS, each once (a give whose item is no longer on the item bench but already on
-             // that unit counts as done). give: two components on one unit build the completed item -
-             // name each component; only what is on the item bench can be given. reforge: a Reforger
+             // that unit counts as done). Give both components to build an item. An item the game data tags
+             // reusable stays on the item bench. Dropping it on a unit marks that unit. Reforge:
              // turns ALL the unit's items into random ones of a similar type. transfer: a Remover
              // takes ALL of the source's items off, so give EVERY item on the source a destination
              // (another unit, the same unit to put it back, or "bench"). Not during combat.
   "roll":    {"times": <n>, "buy": ["Champion", ...] | {"Champion": <star 1-3>, ...}, "sell_others": false},
              // reroll n times, buying the listed champions until each has its star level's copies on
-             // board + bench (1 / 3 / 9 copies; a plain list means its auto_buy star, else 2). A Wisp in a
-             // new shop stops the rolling and comes to you as its own short question; then the rest is rolled.
+             // board and bench (1 / 3 / 9 copies). A plain list uses each champion's auto_buy star or 2.
   "fast_rr": {"buy": ["Champion", ...] | {"Champion": <star>, ...}, "gold_floor": <g>,
               "stop_when": [{"any": ["Champion", ...], "star": <2|3>}], "sell_others": true},
              // a fast roll-down instead: reroll while gold >= g + 2, buying as above; stops early when every
              // stop_when entry has one of its champions with that star level's copies (merged or not).
-             // From stage 4 every Wisp that shows up is bought on the spot, with no question.
              // sell_others (fast_rr: true unless you set false; roll: false unless you set true): before
              // the first roll, every BENCH unit outside buy, keep, board and auto_buy is sold (also in
              // combat). Rolling stops only at your own conditions (stop_when, gold_floor, times), or when
              // the game stops it: the bench is full and a wanted card cannot be bought, or the game does
              // not take a roll (you are told which). Both list buys best first: a paid roll always keeps
              // the price of the first-listed champion still short, so a shop showing it can buy it.
-             // Riftbeast Brambleback: a paid refresh retains the MOST expensive unfinished named hit's
-             // price after its 2 gold refresh (4-cost search: 6g before D; including 5-costs: 7g).
-             // This applies even with gold_floor 0. Named star targets complete -> no more paid rolls.
-             // This comp's Brambleback/Sentinel searches cap at 2-star; held upgrade copies survive
-             // bench clearing. The controller also equips Brambleback's mapped carry items and Alpha
-             // in his entry phase: those transfers count toward his three slots. Automatic entries
-             // use Brambleback (0,6), Sentinel (3,4); an explicit board hex chooses their position.
   "keep":    [unit ids],                  // never sold by the controller
   "auto_buy": {"Champion": <star 1-3>, ...},
              // STANDING ORDER, kept all game until you change it: whenever the shop (also during a roll)
@@ -797,7 +776,7 @@ starts (the champion card under each one shows): no Wisp can be bought in combat
              // that is in it keeps its place - an Item Remover takes all its items off, the item goes to the final
              // holder and the others back onto it. A fielded holder is sold only when the final holder takes its hex
              // (else the Remover, or nothing). The final holder must be worth at least the current holder's gold
-             // (cost x 3 per star: Diana 2 = 9 waits for Sentinel 2 = 12). The state lists every item's holders and
+             // (shop cost multiplied by 3 for each star above one). The state lists every item's holders and
              // the star each move waits for; you are told what moved.
   "gold_floor": <g>,                      // no spending below g, except explicit xp; a roll's paid rerolls stop
                                           // at it too (free rerolls, and buying the units a roll finds, do not)
@@ -852,11 +831,11 @@ decision comes first and the reason after it."""
 
 
 AUTO_OPEN_TEXT = {
-    'order': ("""The controller always runs it in this order: wisps, sell, buy, xp, board, items, roll / fast_rr - then it places
+    'order': ("""The controller always runs it in this order: sell, buy, xp, board, items, roll / fast_rr - then it places
 the units the roll bought (name them in "board" in the same plan: an entry naming a champion this plan's buy or
 roll is to bring waits for it and is placed as soon as bought, before another roll; one the roll did not find is skipped and told). So in one plan, sells free bench slots and gold
 before the buys use them. Choice containers are opened by the controller itself.""",
-              """The controller always runs it in this order: wisps, sell, buy, xp, board, items, roll / fast_rr - then it places
+              """The controller always runs it in this order: sell, buy, xp, board, items, roll / fast_rr - then it places
 the units the roll bought (name them in "board" in the same plan: an entry naming a champion this plan's buy or
 roll is to bring waits for it and is placed as soon as bought, before another roll; one the roll did not find is skipped and told) - and open_container. So in one plan, sells free bench
 slots and gold before the buys use them. A container is opened first while 11 s or more are left in
@@ -918,12 +897,11 @@ The controller does the economy, the levelling (MetaTFT timings: <LEVELS>), buyi
 the level-8 roll-down, the board, positions and items.
 
 You decide:
-- augments: three cards are offered; you may reroll each card once, or take one;
-- Wisps (non-champion shop cards): buy or skip.
+- augments: three cards are offered. You may reroll each card once or take one.
 Each question brings the game state, the options and their data as text.
 
 Reference files for this Set and patch are in your working directory (README.md first): augments,
-Wisps, champions, traits, items, MetaTFT comps. The questions have a clock.
+champions, traits, items, MetaTFT comps. The questions have a clock.
 
 Reply with the decision as one JSON object first, then {"why": "<2-4 sentences>"}. Nothing else."""
 
@@ -935,7 +913,7 @@ def pilot_opening(pilot):
                        for t, n in count.most_common())
     builds = '; '.join(f"{u}: {', '.join(items)}" for u, items in pilot.builds.items()) or 'none'
     levels = ', '.join(f'{s[0]}-{s[1]}: {lv}' for s, lv in pilot.schedule)
-    return (PILOT_OPENING.replace('<SET>', str(CATALOG_SET)).replace('<PATCH>', str(META.patch))
+    return (PILOT_OPENING.replace('<SET>', str(CATALOG.set)).replace('<PATCH>', game_patch())
             .replace('<COMP>', pilot.comp.name).replace('<UNITS>', ', '.join(pilot.final))
             .replace('<TRAITS>', traits).replace('<BUILDS>', builds).replace('<LEVELS>', levels))
 
@@ -1007,7 +985,7 @@ def opening_prompt():
             names=', '.join(c.name for c in fs['comps']), p=fs['commit_p'], by=fs['commit_by']), 1)
         if CLIMB:                        # the climb's game plan, as with a fixed comp (it changes only at checkpoints)
             text = text.replace(gs, GAME_PLAN.rstrip('\n') + GAME_STRATEGY_FLEX[1] + '\n\n', 1)
-    return text.replace('<SET>', str(CATALOG_SET)).replace('<PATCH>', str(META.patch))
+    return text.replace('<SET>', str(CATALOG.set)).replace('<PATCH>', game_patch())
 
 
 FLEX_COMMIT_TEXT = ('Before a commit nothing is bought or\nplaced for any comp beyond what your plans say. After a commit '
@@ -1103,7 +1081,6 @@ class _Session:
         asked = time.time()
         with self._lock:
             # the seconds this question waited for the one before it (one question at a time): request e3, game 35 -
-            # half of the late updates sat 4-9 s behind a Wisp question, counted in their answer time
             self.queued_s = round(time.time() - asked, 1)
             if STOPPED or not _still_wanted():
                 raise ModelStopped()
@@ -1281,14 +1258,14 @@ PREP_HEAD = ('PREPARATION - sent as we enter the queue for the game. The queue t
              '(in round 1-2), this reply is cut off: the files you have read stay in the conversation through '
              'the 4-2 augment, planning and fight; what you have not written yet is lost.\n\n')
 # what the preparation is for (the user, 2026-10-12): read everything on the comp, then write the game strategy
-PREP_TASK_FIXED = ('\n\nPREPARATION TASK: read all the information on this comp in the reference files - its MetaTFT '
-                   'page (metatft/comps/<ID>.md), each of its champions and their abilities (champions.md), its traits '
+PREP_TASK_FIXED = ('\n\nPREPARATION TASK: read all the information on this comp in the reference files - its '
+                   'champions and their abilities (champions.md), its traits '
                    '(traits.md), the items of its builds (items.md) and the augments (augments.md). Then write your '
                    'strategy for this game as one paragraph: {"game_strategy": {"text": "..."}} (format in your '
                    'instructions). Topics: tempo, augments, items, board and the comp\'s mechanics - in your own words '
                    'and weight.')
-PREP_TASK_PLAN = ('\n\nPREPARATION TASK: read all the information on this comp in the reference files - its MetaTFT '
-                  'page (metatft/comps/<ID>.md), each of its champions and their abilities (champions.md), its traits '
+PREP_TASK_PLAN = ('\n\nPREPARATION TASK: read all the information on this comp in the reference files - its '
+                  'champions and their abilities (champions.md), its traits '
                   '(traits.md), the items of its builds (items.md) and the augments (augments.md). Then write your game '
                   'plan: {"game_strategy": {"text": ..., "boards": ..., "items": ...}} (format in your instructions).')
 PREP_TASK_MEMORY = (' Your memory above comes first: it is what you learned from your earlier games; this game\'s '
@@ -1400,15 +1377,6 @@ def forced_briefing():
         print(f'MetaTFT comp transcription failed ({e}): page text unavailable')
         text = ''
     _FORCED_TEXT[comp.id] = text
-    from tft_player.trait_text import choices_text
-    traits = [t for u in comp.units for t in (CATALOG.unit(u).traits if CATALOG.unit(u) else ())]
-    choices = choices_text(traits)
-    if choices:
-        # what each option does, and the model's choice made now - at the choice screen it has seconds
-        text += ('\n\nTrait choices on the target final board (the game shows only the names on the cards):\n' + choices +
-                 '\nThe choice screen has a short timer, so the picks are asked now. End your reply with '
-                 '{"trait_choices": {"<trait>": ["<first pick>", "<second pick>"]}} using the names on the cards; '
-                 'they are shown to you again when the choice appears.')
     return f'Target comp for this game: {comp.name} ({comp.id}).' + (f'\n\n{text}' if text else '')
 
 

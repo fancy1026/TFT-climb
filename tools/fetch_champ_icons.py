@@ -1,73 +1,55 @@
-"""Champion portraits for the overlay: every Set champion's square tile from CommunityDragon,
-saved at 64 px in data/champ-icons/<Name>.png (the overlay draws them; perception never uses them).
+"""Cache MetaTFT champion portraits and trait and item icons for the overlay."""
 
-    python tools/fetch_champ_icons.py
-"""
-import io
 import json
 import sys
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / 'data' / 'champ-icons'
-CDRAGON = 'https://raw.communitydragon.org/latest/game/'
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tft_player.gamedata import asset_name, icon_url, load
+from tools.fetch_assets import fetch_png, item_icons
 
 
-def main():
-    src = sorted((ROOT / 'data' / 'sources').glob('cdragon-tft-*.json'))[-1]
-    d = json.loads(src.read_text(encoding='utf-8'))
-    s = d['sets'][max(d['sets'], key=int)]
-    OUT.mkdir(parents=True, exist_ok=True)
-    got = 0
-    for c in s['champions']:
-        name, tile = c.get('name'), c.get('squareIcon') or ''
-        if not name or not tile or not c.get('traits'):
-            continue                                  # summons, dummies: no portrait needed
-        path = OUT / f'{name}.png'
-        if path.exists():
-            continue
-        url = CDRAGON + tile.lower().replace('.tex', '.png')
-        try:
-            raw = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}),
-                                         timeout=30).read()
-        except Exception as e:
-            print(f'{name}: {e}')
-            continue
-        im = Image.open(io.BytesIO(raw)).convert('RGB')
-        im.thumbnail((64, 64))
-        im.save(path)
-        got += 1
-    print(f'{OUT}: {got} new, {len(list(OUT.glob("*.png")))} in all')
-    # item icons: components and every completed item (recipes), for the comp plan's item row
-    sys.path.insert(0, str(ROOT))
-    from tft_player.items import COMPONENTS, RECIPES
-    want = set(COMPONENTS) | set(RECIPES)
-    icons = {}
-    for it in d['items']:
-        if it.get('name') in want and it.get('icon'):
-            icons.setdefault(it['name'], it['icon'])
+def save_icons(folder, rows):
+    out = ROOT / 'data' / folder
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = out / '.metatft.json'
+    try:
+        previous = json.loads(manifest.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        previous = {}
+
+    def fetch(row):
+        name, url = row
+        return fetch_png(out / f'{name}.png', url, refresh=previous.get(name) != url)
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        list(pool.map(fetch, rows))
+    manifest.write_text(json.dumps(dict(rows), ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print(f'{folder}: {len(rows)} PNGs')
+
+
+def main(data=None, icons=None):
+    data = data or load()
+    icons = icons or item_icons(data)
+    portraits = [(c['name'].replace('/', ''), icon_url('champions', c['apiName']))
+                 for c in data.champions if c['shopUnit']]
+    save_icons('champ-icons', portraits)
+    save_icons('trait-icons', [(asset_name(t['name']), icon_url('traits', t['icon']))
+                               for t in data.traits if t.get('icon')])
+
     out = ROOT / 'data' / 'item-icons-overlay'
     out.mkdir(parents=True, exist_ok=True)
-    got = 0
-    for name, icon in icons.items():
-        path = out / (''.join(ch for ch in name if ch.isalnum()) + '.png')
-        if path.exists():
-            continue
-        try:
-            raw = urllib.request.urlopen(urllib.request.Request(CDRAGON + icon.lower().replace('.tex', '.png'),
-                                                                headers={'User-Agent': 'Mozilla/5.0'}), timeout=30).read()
-        except Exception as e:
-            print(f'{name}: {e}')
-            continue
-        im = Image.open(io.BytesIO(raw)).convert('RGB')
-        im.thumbnail((40, 40))
-        im.save(path)
-        got += 1
-    print(f'{out}: {got} new, {len(list(out.glob("*.png")))} in all')
+    for item in data.items:
+        with Image.open(icons[item['icon'].lower()]) as image:
+            image.thumbnail((40, 40))
+            image.save(out / f"{asset_name(item['name'])}.png")
+    print(f'item-icons-overlay: {len(data.items)} entries')
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    main()

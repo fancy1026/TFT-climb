@@ -7,7 +7,7 @@ page itself: the comp's box on metatft.com/comps with each of its tabs open.
 Chrome is driven through its DevTools port (standard library only: a minimal
 websocket client). Screenshots and their transcription are cached per comp for MAX_AGE_H hours.
 
-    shots = comp_pages('Lunar Aphelios Nidalee')   # [(tab name, jpeg bytes), ...]
+    shots = comp_pages('Illbeats Draven')   # [(tab name, jpeg bytes), ...]
 """
 from __future__ import annotations
 
@@ -459,7 +459,7 @@ def comp_brief(name, max_age_h=MAX_AGE_H):
 
 if __name__ == '__main__':
     import sys
-    n = sys.argv[1] if len(sys.argv) > 1 else 'Lunar Aphelios Nidalee'
+    n = sys.argv[1] if len(sys.argv) > 1 else 'Illbeats Draven'
     t0 = time.time()
     shots = comp_pages(n, max_age_h=0)
     print(f'{n}: {len(shots)} tabs in {time.time() - t0:.1f}s ->', CACHE)

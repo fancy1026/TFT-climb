@@ -28,7 +28,7 @@ REVIEWS = AGENT / 'model' / 'reviews'
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(AGENT))
 
-PARTS = {'augment': ('augment',), 'Wisps': ('wisp',), 'carousel': ('carousel',),
+PARTS = {'augment': ('augment',), 'carousel': ('carousel',),
          'board and fight goal': ('goal', 'comp', 'board'), 'items': ('items', 'container'),
          'gold and levels': ('economy', 'levelling', 'rolling', 'buys_sells'), 'positions': ('positioning',)}
 POINTS = {'very good': 10, 'good': 8, 'ok': 6, 'bad': 3, 'very bad': 0}

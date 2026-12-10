@@ -40,6 +40,7 @@ import backends  # noqa: E402  (Codex used up: the fallback, as the games then p
 _MODEL, EFFORT = backends.choose(_PLAYER['model'], _PLAYER['effort'], _PLAYER)
 MODEL = _MODEL.split(':', 1)[-1]
 CODEX = _MODEL.startswith('codex:')
+AGY = backends.is_agy(_MODEL)
 GOLD_TOL = 10
 # nothing ships on a test set this small: with one game's correlated cases, repeated proposals would fit that game
 MIN_TEST_GAMES, MIN_TEST_CASES = 3, 60
@@ -48,7 +49,7 @@ WORKERS = 4                   # questions at once: 72 in 158 s against ~8 s each
 QUESTION_VERSION = 2          # 2: the expert's line in the question (E2.2: the judge rewarded one style otherwise)
 MEMORY_FILES = [('playbook.md', 'PLAYBOOK'), ('comps', 'COMP NOTES'), ('harness.md', 'HARNESS NOTES')]
 
-SYSTEM = ('You are the player of a Teamfight Tactics agent (Set 18). You are shown one moment of a Ranked game - its '
+SYSTEM = ('You are the player of a Teamfight Tactics agent (Set 19). You are shown one moment of a Ranked game - its '
           'screenshot and the numbers read from it - and decide what you would do, as in your own games, using your '
           'memory when you have one. The game may be another player\'s, on another server (its client language may '
           'differ: names are the same champions, traits and items). Answer with the JSON object asked for last.')
@@ -131,6 +132,8 @@ def ask(prompt, image, timeout=300, cwd=None):
     from tft_player.coach import PLAYER_DIR, REFERENCE, claude_cli, cli_env
     if CODEX:
         return ask_codex(prompt, image, timeout, cwd)
+    if AGY:
+        return ask_agy(prompt, image, timeout, cwd)
     content = [{'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg',
                                             'data': base64.standard_b64encode(Path(image).read_bytes()).decode()}},
                {'type': 'text', 'text': prompt}]
@@ -194,6 +197,30 @@ def ask_codex(prompt, image, timeout=300, cwd=None):
         if ev.get('type') == 'item.completed' and item.get('type') == 'agent_message':
             said.append(item.get('text') or '')
     return {'result': '\n'.join(said).strip()} if said else None
+
+
+def ask_agy(prompt, image, timeout=300, cwd=None):
+    """ask() for an Antigravity CLI player ('agy:<model>'): system prompt prepended, image path in prompt + --add-dir."""
+    from tft_player.coach import PLAYER_DIR, REFERENCE
+    full = SYSTEM + '\n\n' + prompt
+    cmd = [backends.agy_cli(), '--model', backends.agy_model(_MODEL, EFFORT),
+           '--dangerously-skip-permissions', '--output-format', 'json']
+    if image:
+        img = Path(image).resolve()
+        cmd += ['--add-dir', str(img.parent)]
+        full += f'\n\nThe screenshot is the image file {img}: view it.'
+    cwd = str(cwd) if cwd else (str(PLAYER_DIR) if PLAYER_DIR.exists() else str(REFERENCE))
+    try:
+        p = subprocess.run(cmd, input=full.encode('utf-8'), capture_output=True, cwd=cwd, timeout=timeout,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        return None
+    try:
+        data = json.loads(p.stdout.decode('utf-8', 'replace'))
+    except ValueError:
+        return None
+    resp = (data.get('response') or '').strip()
+    return {'result': resp} if resp else None
 
 
 def parse(text):

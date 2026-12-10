@@ -29,3 +29,8 @@ agent/STOP
 agent/judge-cache/
 agent/model/cache/
 agent/history/
+
+# built at install from the MetaTFT lookup (tools/fetch_assets.py)
+data/factual-catalogue-*.json
+data/trait-icons/
+tft_player/assets/

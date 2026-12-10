@@ -3,6 +3,8 @@
 A multi-agent framework that plays Teamfight Tactics Ranked and learns from its own games and from strong
 players' games. Built on [TFT Harness](https://github.com/fancy1026/tft-harness).
 
+**Updated for Set 19** (patch 19.1). What changed: [CHANGELOG.md](CHANGELOG.md).
+
 - **Learns from its own games.** After every game that is not in the top 4, a Reviewer grades every decision of the
   games since its last review, side by side; a Strategist rewrites the stage strategies that went wrong, and an Editor
   fixes the harness faults the review found.
@@ -45,7 +47,8 @@ Each part as a diagram: [docs/framework.md](docs/framework.md).
 
 Windows 10 or 11, the TFT client in English and signed in, Python 3.11, Git, Claude Code signed in (the agents run as
 Claude Code sessions) and the Codex app signed in for a GPT player (when its usage runs out the player falls back to
-Claude). Before each match the harness sets TFT to borderless fullscreen (your settings are backed up).
+Claude). The Antigravity CLI (`agy`) also works, for the player and for the agents: set `agy:<model>` in
+`agent/config.json`. Before each match the harness sets TFT to borderless fullscreen (your settings are backed up).
 
 ```powershell
 git clone https://github.com/fancy1026/tft-climb C:\tft-climb
@@ -54,7 +57,8 @@ cd C:\tft-climb
 .venv\Scripts\python agent\climb.py --games 5
 ```
 
-It starts from the strategy our climb has learned so far (in `agent/`: the expert's rules, the comp's notes and
+It starts from the strategy our climb has learned so far (learned in Set 18: rules about Set 18 mechanics are
+left out in Set 19, and Set 19 comps start without notes) (in `agent/`: the expert's rules, the comp's notes and
 stage strategies, its code rules and the playbook), with a history of your own: your games, reviews and logs. To
 start from nothing instead, so that the first climb learns the comp itself, run
 `.venv\Scripts\python tools\start_empty.py` before it (`git checkout -- agent` brings the strategy back).

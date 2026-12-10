@@ -4,10 +4,10 @@ The system prompt is the usual one with no comp probabilities, plus one line nam
 comp; the briefing is that line, the comp's MetaTFT page as short text with its numbers,
 and screenshots of its page tabs. The target is fixed for the whole game.
 
-The model makes the decisions (round plans, augments, Wisps, items) and may write the next
+The model makes the decisions (round plans, augments, choices, items) and may write the next
 round's plan ahead (next_round): it runs the moment that planning phase opens, with no model call.
 
-    python tools/play_comp.py                                  Lunar Aphelios Nidalee, one game
+    python tools/play_comp.py                                  Illbeats Draven, one game
     python tools/play_comp.py --comp "Flora Fatalis Azir" --until 4-1   by exact name (or MetaTFT number - numbers
                                                                change when MetaTFT reclusters, e.g. 425013 -> 426003)
     python tools/play_comp.py --list                           the comps and their numbers
@@ -40,7 +40,7 @@ if '--data-roll' in args:                        # attach to the user's game (le
 if '--data' in args:                             # data-collection game: buy and level to see champions
     args.remove('--data')
     os.environ['TFT_DATA_MODE'] = '1'
-comp = 'Lunar Aphelios Nidalee'                  # by name: MetaTFT renumbers its comps (425002 -> 426004, 2026-10-12)
+comp = 'Illbeats Draven'                         # by name: MetaTFT renumbers its comps (425002 -> 426004, 2026-10-12)
 if '--comp' in args:
     i = args.index('--comp')
     comp = args[i + 1]

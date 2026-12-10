@@ -5,7 +5,7 @@ numbers.
 
 Before each game the loop reads Riot's TFT news (at most every CHECK_EVERY hours). A new patch article, or a changed
 one (a mid-patch update is added to the same article), makes the step run: the notes' text is saved for the Editor
-(data/sources/patch-notes-<version>.txt), today's Community Dragon game data is downloaded, and a P0 request goes to
+(data/sources/patch-notes-<version>.txt), today's MetaTFT game lookup is downloaded, and a P0 request goes to
 the Editor at once: the condensed change list (data/sources/patch-<version>.md, as for the earlier patches), the
 reference files rebuilt, and every mechanic change checked against the harness with tests. The harness change then
 plays the live check before the next ranked game."""
@@ -14,14 +14,16 @@ import html
 import json
 import re
 import time
+import sys
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from tft_player.gamedata import download
 STATE = ROOT / 'agent' / 'patch_watch.json'
 SOURCES = ROOT / 'data' / 'sources'
 NEWS = 'https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/'
-GAME_DATA = 'https://raw.communitydragon.org/latest/cdragon/tft/en_us.json'
 CHECK_EVERY = 3                    # hours between reads of the news page
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
@@ -89,12 +91,8 @@ def look(now=None):
 
 
 def game_data():
-    """Today's Community Dragon game data (data/sources/cdragon-tft-<date>.json). -> its path."""
-    raw = get(GAME_DATA, timeout=180)
-    json.loads(raw)                                      # a broken download fails here
-    path = SOURCES / f'cdragon-tft-{time.strftime("%Y-%m-%d")}.json'
-    path.write_bytes(raw)
-    return path
+    """Download today's lookup, even when a local snapshot already exists."""
+    return download(SOURCES)
 
 
 def request_text(seen, notes, data):
@@ -105,7 +103,7 @@ def request_text(seen, notes, data):
             f"data/sources/patch-{v}.md like data/sources/patch-18.5.md: every game-play change, old => new, the "
             f"newest first; no cosmetics. (2) Rebuild the reference files (tools/build_reference.py) and check that "
             f"the README marks this patch's file as current, not history. (3) Check every mechanic change against the "
-            f"harness and fix what it touches, with tests: shop and Wisp prices and kinds, the carousel's timing, the "
+            f"harness and fix what it touches, with tests: shop prices and unlocks, the carousel's timing, the "
             f"item bench and anvils, augments (the e147 table: reassess changed cards), emblems, units, traits and "
             f"items added or removed, the round structure. List what needed nothing.")
 

@@ -1,5 +1,5 @@
 """Comp pilot: plays one MetaTFT comp to its final board. The reasoning model makes the
-judgement calls - augments and Wisps (player.pilot_handle_augment, player.pilot_wisp) - off
+judgement calls - augments (player.pilot_handle_augment) - off
 the action path; the rules here do the rest.
 
 The whole game plan comes from the comp's MetaTFT page:
@@ -29,7 +29,7 @@ from tft_player.brain import STAR_POWER, Action, Brain
 from tft_player.catalog import CATALOG
 from tft_player.items import BY_PAIR, COMPONENTS, RECIPES, VALUE, holder_kind, is_remover
 
-XP_TO_NEXT = {1: 2, 2: 2, 3: 6, 4: 10, 5: 20, 6: 36, 7: 56, 8: 68, 9: 68}     # 7->8: 56 on screen (not 60)
+XP_TO_NEXT = {1: 2, 2: 2, 3: 6, 4: 10, 5: 20, 6: 36, 7: 60, 8: 68, 9: 68}     # 7->8: 60 in patch 19.1
 COPIES = {1: 1, 2: 3, 3: 9}
 ROUNDS = [(1, 1), (1, 2), (1, 3), (1, 4)] + [(s, r) for s in range(2, 8) for r in range(1, 8)]
 BASE_INCOME = {(1, 1): 0, (1, 2): 2, (1, 3): 2, (1, 4): 3, (2, 1): 4}      # then 5 a round
@@ -46,7 +46,7 @@ def streak_gold(n):
 
 
 def gold_augment(name):
-    """An augment that pays gold or shop rerolls (MetaTFT/CDragon description)."""
+    """An augment that pays gold or shop rerolls (MetaTFT description)."""
     from tft_player.meta import META
     desc = ((META.augments.get(name or '') or {}).get('desc') or '').lower()
     return any(w in desc for w in ('gold', 'reroll', 'refresh'))
@@ -803,18 +803,6 @@ class Pilot(Brain):
         else:
             plan = self.last_plan
         return bool(plan) and plan['short'] > 0 and abs(self.streak or 0) < 3
-
-def wisp_names():
-    """Every Wisp's name (data/reference/wisps.md)."""
-    import re
-    from pathlib import Path
-    path = Path(__file__).resolve().parent.parent / 'data' / 'reference' / 'wisps.md'
-    try:
-        rows = path.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return []
-    return [m.group(1).strip() for m in (re.match(r'\|\s*([^|]+?)\s*\|', r) for r in rows)
-            if m and m.group(1).strip() not in ('Wisp', '---')]
 
 
 def pilot_from_env():

@@ -36,7 +36,7 @@ games, then the items of his Full Builds (data/metatft_shots/<comp>/pages.json) 
 for the components MetaTFT's items do not use (a tank still gets three). A comp not in PLANS has no item plan."""
 from collections import Counter
 
-from tft_player.items import BY_PAIR, COMPONENTS, RECIPES, is_consumable
+from tft_player.items import BY_PAIR, COMPONENTS, RECIPES, is_consumable, is_reusable
 
 COMPLETED = set(RECIPES)
 
@@ -403,7 +403,7 @@ def third_items(ip, unit, k, held, comp_name=None, team=None):
 
 
 def completed(held):
-    return [i for i in held if i not in COMPONENTS and not is_consumable(i) and i not in ('Alpha Mark', 'unknown')]
+    return [i for i in held if i not in COMPONENTS and i != 'unknown' and not is_consumable(i) and not is_reusable(i)]
 
 
 def drop_gives(plan, ip, board):
@@ -417,7 +417,7 @@ def drop_gives(plan, ip, board):
     out, keep = [], []
     for e in plan.get('items') or []:
         if (isinstance(e, dict) and not e.get('_given') and not e.get('use') and not e.get('_rule')
-                and 'from' not in e and not is_consumable(e.get('component'))
+                and 'from' not in e and not is_consumable(e.get('component')) and not is_reusable(e.get('component'))
                 and mine(base(e.get('component')), e.get('id'))):
             out.append(f"{base(e.get('component'))} -> unit {e.get('id')}")
         else:
@@ -553,7 +553,7 @@ def build(plan, roster, item_bench, ip, board, gives_held):
         if r == 'tank':                               # one a stat
             found = [x for k, x in enumerate(found) if tank_group(x[1]) not in {tank_group(y[1]) for y in found[:k]}]
         moving[r] = [k for k, _ in found]
-    bench = Counter(base(i) for i in item_bench if i and not is_consumable(base(i)) and base(i) != 'Alpha Mark')
+    bench = Counter(base(i) for i in item_bench if i and not is_consumable(base(i)) and not is_reusable(base(i)))
     bench.subtract(base(e.get('component')) for e in plan.get('items') or [] if isinstance(e, dict)
                    and 'from' not in e and not e.get('_given') and not e.get('use'))
     team = team_items(roster, plan)

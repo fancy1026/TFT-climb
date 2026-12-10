@@ -1,56 +1,148 @@
 {
-  "patch": "18.6",
-  "snapshot": "cdragon-tft-2026-11-06.json",
-  "snapshot_sha256": "fe71efd40e06ca67ee0ab86efc0d5131ddb6f1baa2b1a3419dbc7f58af53a728",
-  "source": "data/sources/patch-18.6.md",
-  "authority": "https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-18-6/",
-  "trait_variables": {
-    "Blossom": {"7": {"ADAP": 0.55}, "9": {"ADAP": 0.65}}
-  },
-  "traits": {
-    "Elderwood": "At 9 pieces, the HP bonus is 10% (previously 25%).",
-    "Sprykin": "BFF ranged AD/AP is 15/30/38% at 3/5/7 Sprykin."
-  },
-  "champions": {
-    "Kobuko": "Spell healing is 300/350/550 (AP).",
-    "Rek'Sai": "Spell healing is 10/16/24 (AP).",
-    "Murkwolf": "Empowered attack damage is 65/100/180 AD.",
-    "Malphite": "Shield is 750/925/2000 (AP); spell damage is 100/150/2000 (AP).",
-    "Nidalee": "AD form healing is 325/550/2000 (AP), with 140% third-cast bonus damage. AP form empowered attack damage is 195/295/2000 (AP), and third attack damage is 350/525/3000 (AP).",
-    "Sentinel": "Shield HP ratio is 12%."
-  },
-  "wisps": {
-    "Curio Cart": {
-      "base": "Open an item store. Emblems cost 17 gold (patch 18.6); other item prices are shown in the store.",
-      "upgraded": "Open an item store. Emblems cost 17 gold (patch 18.6); other item prices are shown in the store. Gain 1 Gold."
+  "patch": "19.1",
+  "snapshot": "metatft-19-2026-12-10.json",
+  "snapshot_sha256": "0703144c93265c511c8f3c2b60acdee7e4eab1ecb0353e4e48c429c117bda9c3",
+  "source": "data/sources/patch-19.1.md",
+  "authority": "https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-19-1/",
+  "trait_curves": {
+    "DA_KDA19": {
+      "ManaReduction": [
+        [
+          1,
+          0.08
+        ]
+      ]
     },
-    "Middle Path": {
-      "base": "Reroll your shop with all 2-star 3-cost champions. Cost: 5 gold (patch 18.6).",
-      "upgraded": "Reroll your shop with all 2-star 3-cost champions. Cost: 4 gold (patch 18.6)."
+    "DA_Garen19_UniqueTrait": {
+      "UniqueTrait_ShieldDuration": [
+        [
+          1,
+          4
+        ],
+        [
+          4,
+          4
+        ]
+      ],
+      "UniqueTrait_PercentHealShieldRepeat": [
+        [
+          1,
+          0.4
+        ],
+        [
+          4,
+          0.4
+        ]
+      ]
     },
-    "Moonrise": {
-      "upgraded": "After 8 seconds, increase Lunar's effects by 175%. Offered only while Blossom is active (patch 18.6)."
+    "DA_Illbeats19": {
+      "Remix": [
+        [
+          1,
+          10
+        ],
+        [
+          2,
+          16
+        ],
+        [
+          3,
+          18
+        ]
+      ],
+      "StatMult": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          3,
+          1.5
+        ]
+      ]
     },
-    "Solar Gift": {
-      "upgraded": "Gain a Leona, Sejuani, and Kayle. Offered only while Blossom is active (patch 18.6)."
+    "DA_IonicSpark19": {
+      "PersonalGiftAD": [
+        [
+          0,
+          0.25
+        ],
+        [
+          4,
+          0.25
+        ]
+      ],
+      "PersonalGiftAP": [
+        [
+          0,
+          0.25
+        ],
+        [
+          4,
+          0.25
+        ]
+      ]
+    },
+    "DA_Pentakill19": {
+      "ADAP": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0.15
+        ],
+        [
+          2,
+          0.35
+        ],
+        [
+          3,
+          0.4
+        ],
+        [
+          7,
+          0.4
+        ]
+      ]
     }
   },
+  "traits": {
+    "Collab": "Rewards have lower value on stages 3–5 and give fewer 3-costs on stages 3–4."
+  },
+  "champions": {
+    "Ahri": "Foxfire is 27/40 AP at 1/2 stars.",
+    "Akali (True Damage)": "Single-target damage is 550/835 AP at 1/2 stars and in-spell Durability is 30%.",
+    "Aphelios": "Mana is 50/180 and Chakram damage is 9/14 AD at 1/2 stars.",
+    "Garen": "Synthwave converts 40% of healing and shielding into a 4-second shield.",
+    "Gwen": "Split spell damage is 870/1375 AP at 1/2 stars.",
+    "Illaoi": "Base Fame per cast is 3 and the upgrade needs 175 Fame.",
+    "Kai'Sa": "Spell damage is 35/53/85 AD.",
+    "Kayle": "Bonus damage per sword is 45/68 AP at 1/2 stars.",
+    "Lee Sin": "1300 HP, 200/320 base spell AD at 1/2 stars and 225% base damage on the third strike.",
+    "Mordekaiser": "1250 HP and 315/500 slam AP at 1/2 stars.",
+    "Seraphine": "1160 AP on the 3-star spell.",
+    "Smeech": "225/350 area damage and 200/300 single-target damage at 1/2 stars (AD).",
+    "Sona": "K/DA mana regen per 3 is 22, and total mana is 240.",
+    "Twisted Fate": "Four of a kind now pays one 4-cost plus one 3-cost, or 6 gold.",
+    "Vayne": "Damage reduction is 40%.",
+    "Wukong": "Heals for 400/500 AP at 1/2 stars.",
+    "Yone": "Primary target share 60%, small strike 42/63 AD/AP, final strike 235/350 AD or AP. Heartsteel Bias armor penetration 30%.",
+    "Zeri": "Spell armor penetration is 35%."
+  },
+  "items": {
+    "The Collector": "Gold chance is 25%.",
+    "Prodigy Emblem": "Mana per 1% HP is 15.",
+    "Radiant Titan's Resolve": "Full stacks grant 30% maximum Health.",
+    "Radiant Sterak's Gage": "Decays over 6 seconds."
+  },
   "augments": {
-    "Clockwork Accelerator": "Attack Speed per proc is 12%.",
-    "Embiggen": "Bonus Pixie AD/AP is 35%.",
-    "Plot Armor": "Base Armor and Magic Resist are 10.",
-    "Shopping Spree": "Initial gold is 7.",
-    "Unrivaled": "Rengar heal share is 50%; Kha'Zix mana share is 70%.",
-    "Calculated Loss": "Gold arrives at the beginning of the next planning phase.",
-    "Slightly Magic Roll": "The HP and size bonuses now apply correctly.",
-    "Cooking Pot": "Excluded from Coronation and Spreading Roots.",
-    "Flexible": "Mutually exclusive with U.R.F.",
-    "U.R.F": "Mutually exclusive with Flexible.",
-    "Hard Commit": "Ineligible emblems are excluded from its grants.",
-    "Worth the Wait": "The in-game Augment tooltip now displays the selected champion's name.",
-    "Worth the Wait II": "The in-game Augment tooltip now displays the selected champion's name.",
-    "Clear Mind": "No longer grants XP erroneously under certain circumstances.",
-    "Cluttered Mind": "No longer grants XP erroneously under certain circumstances.",
-    "Nesting Anvils": "The component anvil and gold are granted even with a full bench."
+    "Lifeguard on Duty": "Passive AD per second is 9%.",
+    "Heartsteel Prismatic Tour": "Mitigate 130,000, deal 125,000 physical damage and 75,000 magic damage."
   }
 }

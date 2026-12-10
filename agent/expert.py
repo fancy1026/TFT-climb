@@ -140,17 +140,34 @@ def slug(comp):
 GENERAL = 'Every comp'               # the owner's rules for every comp (x19.2: a comp's own rules stay in its file)
 
 
+def current_set():
+    """Active TFT set number from data/meta/current.json ('TFTSet19' -> 19), or None."""
+    try:
+        s = json.loads((AGENT.parent / 'data' / 'meta' / 'current.json').read_text(encoding='utf-8')).get('set') or ''
+        m = re.search(r'(\d+)', str(s))
+        return int(m.group(1)) if m else None
+    except (OSError, ValueError):
+        return None
+
+
 def rules(comp, general=True):
     """The owner's rules for a comp -> {'rules': [{'id', 'rule', 'why', 'from'}], 'banned_augments': [names]} - its
-    own rules, then (general) the rules for every comp (agent/expert/rules/Every_comp.json)."""
+    own rules, then (general) the rules for every comp (agent/expert/rules/Every_comp.json). Rules tagged with a
+    different 'set' number are omitted so earlier-set mechanics never reach the player."""
+    cur = current_set()
+
     def read(name):
         try:
             return json.loads((RULES / f'{slug(name)}.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return {}
+
+    def active(rows):
+        return [r for r in rows or [] if r.get('rule') and (not r.get('set') or cur is None or r['set'] == cur)]
+
     d = read(comp)
-    own = [r for r in d.get('rules') or [] if r.get('rule')]
-    every = [r for r in read(GENERAL).get('rules') or [] if r.get('rule')] if general and comp != GENERAL else []
+    own = active(d.get('rules'))
+    every = active(read(GENERAL).get('rules')) if general and comp != GENERAL else []
     return {'rules': own + every, 'banned_augments': list(d.get('banned_augments') or [])}
 
 

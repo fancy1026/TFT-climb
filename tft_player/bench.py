@@ -137,6 +137,31 @@ def colour_shift(crop, i):
     return float(np.abs(crop[40:].astype(np.float32).mean(axis=(0, 1)) - ref[40:].mean(axis=(0, 1))).max())
 
 
+def tile_like(crop, i):
+    """A tile can change tint or catch a glow. A compact change in its centre can be a bar-less object."""
+    ref = empty_refs().get(i)
+    if ref is None or crop.shape != ref.shape:
+        return False
+    diff = (cv2.medianBlur(crop, 11).astype(np.float32) - ref)[40:, 15:90]
+    diff -= np.median(diff, axis=(0, 1))
+    changed = (np.abs(diff).mean(axis=2) > 27).astype(np.float32)
+    centre = changed[:58, 15:60]
+    return changed.mean() < 0.12 and cv2.boxFilter(centre, -1, (19, 19)).max() < 0.40
+
+
+def refresh_empty(frame, slots, bars):
+    """Update a known home tile only where its texture is still visible."""
+    if not slots:
+        return []
+    seen = classify(frame, bars)
+    band = _bench_band(frame)
+    learned = [i for i in slots if not bars[i] and seen[i]['kind'] in ('empty', 'unknown')
+               and tile_like(slot_crop(band, i), i)]
+    if learned:
+        learn_empty(frame, learned)
+    return learned
+
+
 def landing_candidates(before, after):
     """Slots positively empty before a buy and occupied after it. Never rank pixel
     changes: an existing unit, anvil or an unreferenced tile cannot be a landing."""
@@ -212,7 +237,7 @@ def classify(frame, bench_bars):
             continue
         occ = occupied_share(crop, i)
         shift = colour_shift(crop, i)
-        bare = occ is not None and occ < EMPTY and shift is not None and shift <= SHIFT
+        bare = occ is not None and occ < EMPTY and shift is not None and shift <= SHIFT and tile_like(crop, i)
         dark = float((crop[40:].max(axis=2) < 40).mean())
         cls, conf = (None, 0.0) if bare else container_match(crop)
         if conf >= CONTAINER:
@@ -237,7 +262,7 @@ def choice_cards(frame, fallback=True):
     cover the cards' lower half (run 20261006-221257 6-2: a 5-card anvil screen went unseen, the
     model was never asked and the game picked on timeout). The click point stays on the visible part.
     fallback=False when a champion shop is readable: the upper strip alone then took shop card art
-    for 2 cards (run 033507 4-1, right after a Wisp was bought)."""
+    for two cards when the normal card region is empty."""
     cards = _choice_cards(frame, 930, 1050, 990)
     return cards or (_choice_cards(frame, 956, 976, 965) if fallback else [])
 

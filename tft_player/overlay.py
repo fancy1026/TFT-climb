@@ -78,7 +78,7 @@ AMBER = '#f2b33d'
 RED = '#e5484d'
 COST = {1: '#9aa4af', 2: '#11b288', 3: '#207ac7', 4: '#c440da', 5: '#ffb93b'}
 TAG_COLORS = {'SELL': '#e5484d', 'BUY': '#5bd17a', 'LEVEL': '#f2b33d', 'BOARD': '#7fb3f0',
-              'ITEMS': '#e59a5b', 'OPEN': '#c8aa6e', 'NEXT': '#8a94a6', 'ECON': '#c8aa6e', 'WISP': '#b98cf0',
+              'ITEMS': '#e59a5b', 'OPEN': '#c8aa6e', 'NEXT': '#8a94a6', 'ECON': '#c8aa6e',
               'NOTE': '#8a94a6', 'NOW': '#4fc3f7', 'AUGMENT': '#c8aa6e', 'CHOICE': '#4fc3f7', 'ANVIL': '#4fc3f7',
               'CAROUSEL': '#c8aa6e',
               # execution steps: one colour per kind of action
@@ -220,7 +220,7 @@ def _image(c, kind, name, px, grey=False):
     k = (id(c.tk), kind, name, round(px), grey)
     if k in _IMGS:
         return _IMGS[k]
-    path = (ROOT / 'data' / 'champ-icons' / f'{name}.png' if kind == 'champ'
+    path = (ROOT / 'data' / 'champ-icons' / f"{name.replace('/', '')}.png" if kind == 'champ'
             else ROOT / 'data' / 'item-icons-overlay' / f'{_key(name)}.png')
     img = None
     if path.exists():
@@ -563,7 +563,7 @@ def draw_comp(c, d, x, y, w, h, s, now):
 def draw_execution(c, d, x, y, w, h, s, now):
     """EXECUTION: the round's steps in order - what ran (✓ done, ✗ failed + why), what runs now (→), what is
     still to come (○) and a stored next-round plan (»). Each row: its mark, the kind of action as a coloured
-    tag (SELL, BUY, XP, MOVE, ITEM, ROLL, WISP, OPEN) and the step in words."""
+    tag (SELL, BUY, XP, MOVE, ITEM, ROLL, OPEN) and the step in words."""
     pad = round(10 * s)
     _round_rect(c, x + 1, y + 1, x + w - 2, y + h - 2, round(10 * s), fill=BG, outline=BORDER,
                 width=max(1, round(1 * s)))

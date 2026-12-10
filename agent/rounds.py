@@ -25,9 +25,9 @@ sys.path.insert(0, str(AGENT))
 import metrics                                            # noqa: E402
 
 # the decisions every planning round is graded on (the owner's example: "2-1: augment choice: good, why; comp plan:
-# very bad, why; positioning: bad, why"); augments, the carousel, Wisps and containers are added where they happened
+# very bad, why; positioning: bad, why"); augments, the carousel and containers are added where they happened
 AREAS = ('goal', 'comp', 'board', 'positioning', 'items', 'economy', 'levelling', 'rolling', 'buys_sells')
-EVENT_AREAS = ('augment', 'carousel', 'wisp', 'container')
+EVENT_AREAS = ('augment', 'carousel', 'container')
 # 'uncertain': the better decision cannot be established from what the record shows (the owner's master plan,
 # 2026-11-01); it says why, and the stage's score leaves it out
 GRADES = ('very good', 'good', 'ok', 'bad', 'very bad', 'uncertain')
@@ -158,16 +158,6 @@ def answers(ev, stage):
     return out
 
 
-def passed_wisps(ev, st):
-    """The Wisps the round's rolls rolled past unanswered: the rolldown's wisps_passed, or (older runs) its notice."""
-    out = [w for e in ev if e.get('ev') == 'rolldown' and e.get('stage') == st for w in e.get('wisps_passed') or []]
-    for e in ev:
-        m = re.search(r'rolled past the Wisp\(s\) (.+?) without', e.get('what') or '')             if e.get('ev') == 'comp rule' and e.get('stage') == st else None
-        if m and not out:
-            out += [w.strip() for w in m.group(1).split(',')]
-    return out
-
-
 def game_rounds(run):
     """Every round from 1-2 to the last, with what the player saw (conversation lines, screenshots), did and decided,
     and the board's measured facts. -> [dict]."""
@@ -198,7 +188,8 @@ def game_rounds(run):
         free = re.search(r'Free rerolls: (\d+)', prompt)
         odds = re.search(r'Shop odds by cost 1-5: ([^\n]+)', prompt)
         gold0 = re.search(r'\nGold (\d+),', prompt)
-        shop_part = prompt.split('\nShop:', 1)[1].split('\nWisp in shop', 1)[0] if '\nShop:' in prompt else ''
+        shop_m = re.search(r'\nShop:\n((?:  slot \d:[^\n]*\n?)*)', prompt)
+        shop_part = shop_m.group(1) if shop_m else ''
         shop = [(m.group(1).strip(), int(m.group(2))) for m in re.finditer(r'slot \d: (.+?) \((\d)g, ', shop_part)]
         acts = [e for e in ev if e.get('ev') == 'action' and e.get('stage') == st]
         r = {'stage': st, 'conversation': conv.get(st),
@@ -217,7 +208,6 @@ def game_rounds(run):
              'rolls': sum(int(e.get('rolls') or 0) for e in ev if e.get('ev') == 'rolldown' and e.get('stage') == st),
              'augments': [f"{e.get('name')} (card {e.get('pick')})" for e in ev if e.get('ev') == 'augment'
                           and e.get('stage') == st],
-             'wisps': [wisp_line(o) for o in metrics.wisp_offers(ev, st)],
              'containers': metrics.choice_options(ev, st) or
                            [f"{e.get('name')} (option {e.get('option')} of {e.get('of')})" for e in ev
                             if e.get('ev') == 'choice_pick' and e.get('stage') == st],
@@ -263,14 +253,6 @@ def game_rounds(run):
     return out
 
 
-def wisp_line(o):
-    """One Wisp the round showed: price, effect, the player's answers, and what happened to it."""
-    fate = ('bought' if o['bought'] else 'rolled past by a roll, never answered' if o['rolled_past'] and not o['answers']
-            else 'answered buy, NOT bought' if any(a.startswith('buy') for a in o['answers']) else 'not bought')
-    return (f"{o['wisp']} ({o['cost'] if o['cost'] is not None else '?'}g; {o['effect'] or 'effect on the card'}): "
-            f"answers {', '.join(o['answers']) or 'none'} -> {fate}")
-
-
 def effects_line(board):
     """[(unit, items)] -> 'Sunder: none; Shred: Ionic Spark (Krug); ...' for each effect in metrics.EFFECTS."""
     have = {e: [] for e in metrics.EFFECTS}
@@ -294,15 +276,14 @@ def cost_of(name):
 
 
 def required(r):
-    """The decisions a round's audit must grade: every planning area, and each augment, carousel, Wisp and container
+    """The decisions a round's audit must grade: every planning area, and each augment, carousel and container
     choice that happened in it."""
     need = [] if r['kind'] == 'carousel' else list(AREAS)
-    if r['augments']:
+    if r.get('augments'):
         need.append('augment')
-    if r['kind'] == 'carousel' or r['carousel']:
+    if r['kind'] == 'carousel' or r.get('carousel'):
         need.append('carousel')
-    need += ['wisp'] * len(r['wisps'])
-    need += ['container'] * len(r['containers'])
+    need += ['container'] * len(r.get('containers') or [])
     return need
 
 
@@ -353,8 +334,8 @@ def packet(rounds, run_name, stage):
         md.append(f"- fight goal the player set: {r['goal'] or 'not recorded (read its reasons)'}; result: "
                   f"{r['result'] or 'no player fight'}")
         md.append(f"- rerolls run this round: {r['rolls']}")
-        for k in ('augments', 'carousel', 'wisps', 'containers'):
-            if r[k]:
+        for k in ('augments', 'carousel', 'containers'):
+            if r.get(k):
                 md.append(f"- {k}: {' | '.join(r[k])}")
         md.append(f"- executed: {' | '.join(r['actions']) or 'nothing'}")
         for kind, plan, why in r['answers']:

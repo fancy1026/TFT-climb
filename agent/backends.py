@@ -17,7 +17,7 @@ from pathlib import Path
 AGENT = Path(__file__).resolve().parent
 ROOT = AGENT.parent
 MARK = AGENT / 'model' / 'codex-limit.json'
-FALLBACK = ('claude:claude-opus-5-5', 'medium')
+FALLBACK = ('agy:gemini-4-neon', 'high')
 PROBE_EVERY = 600                      # s between probes while the mark is there
 LIMIT_RX = re.compile(r'usage limit|rate limit|quota|limit (?:has been |was )?reached|too many requests|\b429\b|'
                       r'exceeded your|out of (?:credits|usage)|try again (?:in|at|later)', re.I)
@@ -114,3 +114,25 @@ def limit_in_run(run_dir):
 def cli_model(model):
     """The Claude CLI's --model value for a 'claude:<id>' name."""
     return str(model).split(':', 1)[1] if str(model).startswith('claude:') else model
+
+
+def is_agy(model):
+    """True for an Antigravity CLI model spec ('agy:<id>' or 'gemini:<id>')."""
+    return str(model).startswith(('agy:', 'gemini:'))
+
+
+def agy_cli():
+    """Path to agy.exe (via tft_player.coach.agy_cli); raises if not installed."""
+    from tft_player.coach import agy_cli as _agy_cli
+    exe = _agy_cli()
+    if not exe:
+        raise RuntimeError('Antigravity CLI (agy.exe) not found')
+    return exe
+
+
+def agy_model(model, effort='medium'):
+    """The Antigravity CLI --model id: effort is part of the id (gemini-4-neon-high, claude-opus-5-5-medium)."""
+    mid = str(model).split(':', 1)[1] if ':' in str(model) else str(model)
+    if not effort or re.search(r'-(low|medium|high|xhigh)$', mid):
+        return mid
+    return f'{mid}-{effort}'

@@ -24,7 +24,7 @@ FAULTS = ('step_failed', 'plan_rejected', 'unit_dropped', 'input_failed', 'roste
           'items_short', 'merge_did_not_happen', 'merge_unclear', 'buy_landing_unseen', 'auto_fill_refused',
           'bench_blocked', 'augment_missed', 'tick_error', 'game_strategy_missing', 'item_unrecognised',
           'landed_elsewhere', 'no_focus', 'hp_rejected')
-KINDS = ('plan', 'update', 'augment', 'wisp', 'choice', 'carousel_prep', 'container', 'review', 'briefing')
+KINDS = ('plan', 'update', 'augment', 'choice', 'carousel_prep', 'container', 'review', 'briefing')
 
 
 def events(run):
@@ -77,27 +77,9 @@ def state_line(prompt):
 
 
 def milestones(by):
-    """The stages that separated the account's good games from the bad (review of game 12): Coven 3 fielded by 3-1
-    in all four top-2 games, after 3-1 in all six 5th-7th; level 8 by 4-5 in every top-2 game. From the fight
-    events' board (each champion once)."""
-    sys.path.insert(0, str(ROOT))
-    try:
-        from tft_player.catalog import CATALOG
-    except Exception:
-        return 'Milestones: (catalog not loaded)'
-    coven = lvl8 = None
-    for e in by.get('fight', []):
-        st = e.get('stage')
-        m = re.search(r'board=\[(.*?)\] bench=', e.get('roster') or '')
-        names = set(re.findall(r"([A-Z][\w'. ]*?)\*+@h", m.group(1))) if m else set()
-        n = sum(1 for x in names if CATALOG.unit(x) and 'Coven' in CATALOG.unit(x).traits)
-        if coven is None and n >= 3:
-            coven = st
-        if lvl8 is None and (e.get('level') or 0) >= 8:
-            lvl8 = st
-    essence = next((e.get('stage') for e in by.get('choice_pick', []) if 'Essence' in str(e.get('name'))), None)
-    return (f'Milestones: Coven 3 fielded from {coven or "never"} (top-2 games: by 3-1); first Essence choice '
-            f'{essence or "none"}; level 8 from {lvl8 or "never"} (top-2 games: by 4-5)')
+    """When key level milestones were reached, from combat-start fight events."""
+    lvl8 = next((e.get('stage') for e in by.get('fight', []) if (e.get('level') or 0) >= 8), None)
+    return f'Milestones: level 8 from {lvl8 or "never"}'
 
 
 def three_star_lines(by):
@@ -132,12 +114,10 @@ def three_star_lines(by):
     for e in by.get('rolldown', []):
         if isinstance(e.get('rolls'), int):
             rolls[str(e.get('stage'))[:1]] += e['rolls']
-    wisps = wisp_buys(by)
-    stages = sorted(set(xp) | set(rolls) | set(wisps))
+    stages = sorted(set(xp) | set(rolls))
     if stages:
-        out.append('Spent per stage (XP gold / shops rolled, free rerolls included / Wisps bought and their gold): '
-                   + ', '.join(f'stage {s} {xp[s]}g / {rolls[s]} / {len(wisps.get(s, []))} for '
-                               f'{sum(c or 0 for _, c in wisps.get(s, []))}g' for s in stages))
+        out.append('Spent per stage (XP gold / shops rolled, free rerolls included): '
+                   + ', '.join(f'stage {s} {xp[s]}g / {rolls[s]}' for s in stages))
     # wanted cards a roll showed and could not buy, and why the rolls stopped (game 19 4-5: Morgana, one copy from
     # her 2-star, in the last shop of two rolls that had spent the gold to 3 and to 0)
     missed = [f"{e.get('stage')} {m}" for e in by.get('rolldown', []) for m in e.get('missed') or []]
@@ -148,36 +128,6 @@ def three_star_lines(by):
     if missed or stops:
         out.append('Roll-downs: wanted cards seen, not bought: ' + ('; '.join(missed) or 'none')
                    + ' | stops: ' + (', '.join(f'{k} {v}' for k, v in sorted(stops.items())) or 'none'))
-    return out
-
-
-def wisp_buys(by):
-    """Wisps bought, by stage: [(name, cost)] - the roll-downs' own buys, the player's "buy" answers to Wisp questions
-    and its plans' Wisp buys (one per stage and name). Game 16: ~30 gold of Wisps in stages 5-6 at level 7, where 44
-    gold was level 8."""
-    names = {}
-    for e in by.get('wisp_asked', []):
-        names[e.get('wisp')] = e.get('cost')
-    for e in by.get('model_call', []):
-        for m in re.finditer(r"WISP '(.+?)' \((\d+)g\)", str(e.get('prompt') or '')):
-            names.setdefault(m.group(1), int(m.group(2)))
-    got = {}
-    for e in by.get('rolldown_wisp', []):
-        if e.get('card') or e.get('cost') is not None:
-            name = next((n for n in names if n and e.get('card') and n.lower() in str(e['card']).lower()), e.get('card'))
-            got[(str(e.get('stage')), name)] = e.get('cost')
-    for e in by.get('model_call', []):
-        if e.get('kind') == 'wisp' and re.search(r'"buy":\s*true', str(e.get('answer') or e.get('text') or '')):
-            m = re.search(r"Wisp '(.+?)', costs (\d+) gold", str(e.get('prompt') or ''))
-            if m:
-                got[(str(e.get('stage')), m.group(1))] = int(m.group(2))
-    for e in by.get('action', []):
-        m = re.match(r'buy\(\d\) - (?:plan: )?wisp (.+?) \(', str(e.get('act') or ''))
-        if m and e.get('ok') is not False:
-            got.setdefault((str(e.get('stage')), m.group(1)), names.get(m.group(1)))
-    out = defaultdict(list)
-    for (stage, name), cost in sorted(got.items()):
-        out[stage[:1]].append((name, cost))
     return out
 
 
@@ -463,12 +413,7 @@ def main():
     for e in by.get('rolldown', []):
         if e.get('rolls') is None:
             continue
-        rolls[e.get('stage')].append(f"{e.get('rolls')} rolls, bought {e.get('bought')}, gold left {e.get('gold_end')}"
-                                     + (f", Wisps rolled past unanswered {e['wisps_passed']}" if e.get('wisps_passed') else ''))
-    for e in by.get('comp rule', []):                    # older runs: the Wisps a roll rolled past, from its notice
-        m = re.search(r'rolled past the Wisp\(s\) (.+?) without', e.get('what') or '')
-        if m and not any('Wisps rolled past' in r for r in rolls[e.get('stage')]):
-            rolls[e.get('stage')].append(f"Wisps rolled past unanswered [{m.group(1)}]")
+        rolls[e.get('stage')].append(f"{e.get('rolls')} rolls, bought {e.get('bought')}, gold left {e.get('gold_end')}")
     for e in by.get('fight', []):
         st = e.get('stage')
         fr = results.get(st) or {}

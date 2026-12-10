@@ -20,6 +20,11 @@ import re
 import time
 import urllib.request
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tft_player.gamedata import item_category, load, plain
 
 OUT = Path(__file__).resolve().parent.parent / 'data' / 'meta' / 'current.json'
 HEADERS = {'User-Agent': 'Mozilla/5.0', 'Origin': 'https://www.metatft.com',
@@ -36,22 +41,7 @@ def get(url):
 
 
 def resolve_desc(desc, values):
-    """<TFTCurveTable row="X" format="percent"/> -> the value at the first level."""
-    def sub(m):
-        row = re.search(r'row="([^"]+)"', m.group(0))
-        v = (values or {}).get(row.group(1)) if row else None
-        if not v:
-            return 'N'
-        x = v[0][1]
-        if 'percentMinusOne' in m.group(0):
-            return f'{round((x - 1) * 100)}%'
-        if 'percent' in m.group(0):
-            return f'{round(x * 100)}%'
-        return f'{x:g}'
-    desc = re.sub(r'<TFTCurveTable[^>]*/>', sub, desc or '')
-    desc = re.sub(r'<br\s*/?>', ' ', desc)
-    desc = re.sub(r'<[^>]+>|\{[^}]*\}', '', desc)
-    return re.sub(r'\s+', ' ', desc).strip()
+    return plain(desc, {'curveValues': values})
 
 
 def shrunk(row, prior=4.3, weight=500):
@@ -69,10 +59,14 @@ def cell_hex(cell):
 def item_kind(i):
     """An item's kind as metatft.com sorts it (its comps page code): emblem, artifact, support, trait or ''."""
     tags, api, parts = i.get('tags') or [], i.get('apiName') or '', i.get('composition') or []
+    kind = item_category(i)
+    if kind in {'emblem', 'artifact', 'support'}:
+        return kind
     for tag, kind in (('Emblem', 'emblem'), ('Artifact', 'artifact'), ('Support', 'support'), ('Trait', 'trait')):
         if tag in tags:
             return kind
-    if 'Emblem' in api or 'TFT_Item_Spatula' in parts or 'TFT_Item_FryingPan' in parts:
+    if 'Emblem' in api or set(parts) & {'DA_Component_Spatula', 'DA_Component_FryingPan',
+                                        'TFT_Item_Spatula', 'TFT_Item_FryingPan'}:
         return 'emblem'
     return ''
 
@@ -149,7 +143,8 @@ def comp_guide(cid, unit, item, trait):
 
 
 def main():
-    lookup = get(f'https://data.metatft.com/lookups/{get(COMPS + "latest_cluster_id")["tft_set"]}_latest_en_us.json')
+    data = load()
+    lookup = data.raw
     patch = get(STAT + 'patch')
     tiers = get(STAT + 'augments_tiers')['content']['content']['tierList']
     comps_data = get(COMPS + 'comps_data?queue=1100')['results']['data']['cluster_details']
@@ -157,18 +152,18 @@ def main():
     comp_aug = get(COMPS + 'comp_augment_tiers')['results']
 
     unit = {}
-    for u in lookup['units']:
+    for u in data.champions:
         for a in [u['apiName'], *(u.get('assetNames') or [])]:
             unit[a] = u['name']
     trait = {t['apiName']: t['name'] for t in lookup['traits']}
-    item = {i['apiName']: i['name'] for i in lookup['items']}
+    item = {i['apiName']: i['name'] for i in data.items}
     aug_name = {a['apiName']: a['name'] for a in lookup['augments']}
 
     augments = {}
-    for a in lookup['augments']:
+    for a in data.augments:
         augments.setdefault(a['name'], {
             'rarity': a.get('rarity'), 'tags': a.get('manual_tags') or [], 'kind': a.get('type'),
-            'desc': resolve_desc(a.get('desc'), a.get('curveValues')), 'tier': None})
+            'desc': a['desc'], 'tier': None})
     for row in tiers:
         for e in row['content']:
             n = aug_name.get(e['id'])

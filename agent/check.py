@@ -35,7 +35,12 @@ if cfg["comp"].lower() != "flex":
 import importlib, pkgutil, tft_player
 for m in pkgutil.iter_modules(tft_player.__path__):
     importlib.import_module("tft_player." + m.name)
-from tft_player import coach
+from tft_player import coach, metatft_shots
+# check.py is an offline gate: read cached MetaTFT briefs only, never launch headless Chrome
+def _cached_brief(name, *_a, **_kw):
+    f = metatft_shots._paths(name)[2]
+    return f.read_text(encoding="utf-8") if f.exists() else ""
+metatft_shots.comp_brief = _cached_brief
 assert cfg["comp"].lower() == "flex" or coach.forced_comp() is not None, "no MetaTFT comp named %%r" %% cfg["comp"]
 system = coach.opening_prompt()
 prep = coach.briefing_text(before_queue=True)
@@ -71,13 +76,13 @@ def framework():
         bad.append(f'demonstrations a review learned from are test: {sorted(taught & test)}')
     ids = set()
     if cases_file.exists():
-        cs = schema('case')
+        cs = jsonschema.Draft202012Validator(schema('case'))
         for i, line in enumerate(cases_file.read_text(encoding='utf-8').splitlines(), 1):
             if not line.strip():
                 continue
             c = json.loads(line)
             try:
-                jsonschema.validate(c, cs)
+                cs.validate(c)
             except jsonschema.ValidationError as e:
                 bad.append(f'cases.jsonl line {i}: {e.message[:200]}')
             if c.get('id') in ids:
@@ -86,9 +91,10 @@ def framework():
             if c.get('game') not in test | train:
                 bad.append(f'case {c.get("id")}: its game has no split')
     for folder, name in (('proposals', 'proposal'), ('verdicts', 'verdict')):
+        val = jsonschema.Draft202012Validator(schema(name))
         for f in sorted((agent / folder).glob('*.json')) if (agent / folder).exists() else []:
             try:
-                jsonschema.validate(json.loads(f.read_text(encoding='utf-8')), schema(name))
+                val.validate(json.loads(f.read_text(encoding='utf-8')))
             except (ValueError, jsonschema.ValidationError) as e:
                 bad.append(f'{folder}/{f.name}: {str(e)[:200]}')
     # proposals waiting for the Judge (no verdict yet) must be testable as written (agent/model/judge_change.invalid)

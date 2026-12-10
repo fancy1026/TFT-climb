@@ -1,26 +1,21 @@
-"""Write the model's reference files: game data + MetaTFT data as plain files it
-may read or search during a game (data/reference). Resources, not instructions.
+"""Build plain-text model references from the local MetaTFT lookup and Riot patch notes."""
 
-    python tools/build_reference.py        (after tools/fetch_meta.py)
-"""
 import json
 import re
 import shutil
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from tft_player.catalog import CATALOG  # noqa: E402
-from tft_player.items import RECIPES  # noqa: E402
-from tft_player.meta import META  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tft_player.gamedata import SOURCES, item_category, item_name, load
+from tft_player.patch_data import with_note
 
-OUT = Path(__file__).resolve().parent.parent / 'data' / 'reference'
-SOURCES = Path(__file__).resolve().parent.parent / 'data' / 'sources'
+OUT = ROOT / 'data' / 'reference'
 
 
-def cdragon():
-    """The newest Community Dragon TFT data (data/sources/cdragon-tft-<date>.json)."""
-    return json.loads(sorted(SOURCES.glob('cdragon-tft-*.json'))[-1].read_text(encoding='utf-8'))
+def patch_version(path):
+    return tuple(int(n) for n in re.findall(r'\d+', path.stem))
 
 
 def patch_lines(patches, data_date):
@@ -35,31 +30,26 @@ def patch_lines(patches, data_date):
         if p == current:
             status = ('current patch; authoritative where the files below differ'
                       if not newer else status + '; current patch')
+        elif patch_version(p)[0] != patch_version(current)[0]:
+            status = 'previous set (history)'
         elif not newer:
             status += ' (history)'
         out += f'- {p.name} - patch {p.stem[6:]} changes; {status}\n'
     return out
 
 
-def patch_version(path):
-    return tuple(int(n) for n in re.findall(r'\d+', path.stem))
+MECHANICS = """# Game mechanics (Set {set_number})
 
-
-def clean(text):
-    text = re.sub(r'<[^>]+>', '', text or '')
-    return re.sub(r'\s+', ' ', text).strip()
-
-
-MECHANICS = """# Game mechanics (Set 18)
-
-Sources: op.gg Set 18 gold/XP guide, bunnymuffins Set 18 levelling guide (shop odds, pools),
-League wiki (selling, streaks), TFTSense / NoxuTFT / Mobalytics Set 18 Wisp guides, and our own
-games (marked "seen"). Where sources disagree it says so.
+Patch changes come from Riot. Shop odds and economy figures carry forward from the earlier reference.
+Pool sizes are cross-checked against the lookup.
 
 ## Rounds
 - Stage 1 is against monsters (PvE) and pays loot. From stage 2 each stage is rounds x-1 to x-7:
   player fights, one carousel (x-4) and a monster round (x-7) that drops loot.
-- Carousel: 1-1, then 2-4, 3-4 (seen) and x-4 each stage. Lowest HP picks first.
+- Opening encounter at 1-1. Carousels start at 2-4, then x-4 each stage. Lowest HP picks first.
+- Patch 19.1 removes the all-2-cost Stage 2 and all-3-cost Stage 3 variants and reduces
+  the frequency of the extra-5-cost variant from Stage 4 onward.
+- Stage 1 minions no longer give one-component openers. Training Dummy starts at 650 HP.
 - Augment choices at 2-1 and 3-2 (seen) and 4-2. Three options, each rerollable once (seen).
 - Planning phase: about 30 seconds (seen). Losing a player fight costs HP (stage damage plus
   damage per surviving enemy unit); winning costs nothing. Out at 0 HP.
@@ -84,7 +74,12 @@ games (marked "seen"). Where sources disagree it says so.
   L4 55/30/15/0/0, L5 45/33/20/2/0 (also seen on screen), L6 30/40/25/5/0, L7 16/30/43/10/1,
   L8 15/20/32/30/3, L9 10/17/25/33/15, L10 5/10/20/40/25.
 - Copies of each champion in the shared pool: 1-cost 30, 2-cost 25, 3-cost 18, 4-cost 10,
-  5-cost 9. Copies other players hold are not in your shops.
+  Legendary 9 (including 7-costs). Copies other players hold are not in your shops.
+- An unlockable appears in the rightmost slot on the next reroll after meeting its condition.
+  Unlocked players share its pool. Leaving it unbought without owning one reduces its appearance
+  rate to as little as 20% of normal. Buying one restores its rate.
+- For 4- and 5-cost unlockables, after you hold three copies, odds are reduced when fewer
+  than four players have unlocked that unit. See champions.md for unlock conditions.
 
 ## Units
 - Three copies at the same star level merge into the next star; a buy that completes a set
@@ -95,310 +90,102 @@ games (marked "seen"). Where sources disagree it says so.
   facing the enemy), columns 0-6 left to right. Bench units don't fight or count for traits.
 
 ## Traits
-- A trait counts each different champion on the board once; duplicate copies don't add to it.
+- Most traits count unique champions. K/DA, for example, counts their total star levels.
+- Prismatic Trait Quest augments unlock the top breakpoints of Heartsteel, Ionic Spark,
+  K/DA, Pentakill and True Damage.
 - Breakpoints and effects: traits.md. Emblems add a trait to the unit holding them.
 
 ## Items
 - Components come from loot and carousels. A second component on a unit holding one combines
   them (recipes: items.md). A unit holds at most three items. Selling a unit returns its items.
 
-## Wisps
-- Every player gets them: a Wisp takes the rightmost shop slot in about every other shop.
-- You can buy at most ONE Wisp per round (Blossom at high counts: two).
-- A shop refresh rerolls the Wisp too. When you buy a Wisp, or when planning ends, the other
-  Wisps vanish and the champion behind the slot is shown; it can still be bought.
-- Cost and power rise with the stage: from 0 gold early to 45+ late (seen: 0-3 gold in stage 2).
-  From stage 5 every other Wisp is a combat Wisp.
-- The shop only offers Wisps you can afford with the gold you hold when the shop is drawn (patch
-  18.4 notes): with little gold only cheap Wisps appear. Under 10 gold, from 4-1, the new 0-cost
-  Wisps (Drizzle, Grove Armor, Returning Friend, Room for a Shroom) can appear.
-- About 200 Wisps in 7 kinds: champion, combat, shop, gold/XP, item, risky, misc. Every Wisp and
-  its effect (base and upgraded / Radiant): wisps.md.
-- Blossom improves Wisps by breakpoint: empowered after combat, upgraded Wisps, a Wisp in every
-  shop, gold for each Wisp bought, two Wisps per round (traits.md, Blossom).
-- Augments that pay per Wisp: Wisp Rebate, Residual Magic, Blossom's Call (augments.md).
 """
 
 
-def fill(desc, effects):
-    """Put an effect's known numbers into its description; unknown variables become N."""
-    def num(m):
-        name, mult = m.group(1), m.group(2)
-        v = effects.get(name)
-        if not isinstance(v, (int, float)):
-            return 'N'
-        v = v * float(mult) if mult else v
-        return f'{v:g}' if abs(v - round(v)) > 1e-6 else str(int(round(v)))
-    return clean(re.sub(r'@([\w{}]+)(?:\*([\d.]+))?@', num, desc or '').replace('%i:', ''))
+def cells(*values):
+    return '| ' + ' | '.join(str(v).replace('|', '&#124;') if v is not None else '-' for v in values) + ' |'
 
 
-def seen_wisps(logs, known, champions, traits):
-    """An unrecognised shop title alone is not evidence of a Wisp or its effect."""
-    seen = {}
-    key = lambda s: re.sub(r'[^a-z]', '', s.lower())
-    champion_keys = {key(n) for n in champions}
-    for log in logs:
-        text = log.read_text(encoding='utf-8', errors='replace').replace("SPECIAL CARD '", "WISP '")
-        for name, cost, desc in re.findall(r"WISP '([^']+)' \(([0-9?]+)g\): ([^\\\n]+?)(?:\\n|\")", text):
-            # A champion card mid-redraw can be labelled WISP in the log. Its title/traits are not an effect.
-            title = key(name)
-            if (name in known or not title or title in champion_keys
-                    or (len(title) >= 3 and any(n.startswith(title) for n in champion_keys))
-                    or len(desc.strip()) <= 8 or desc.strip() in traits
-                    or desc.lower().startswith(('its text is on the card', 'card text not read'))):
-                continue
-            seen.setdefault(name, (cost, desc.strip()))
-    return seen
-
-
-def wisps_text(raw, logs=None, kinds=None):
-    """Every Wisp in the Set: the non-champion shop cards (CDragon 'DA_' entries with the Set 18
-    mechanic icon), base and upgraded version side by side."""
-    src = cdragon()
-    wisps = {}
-    for it in src['items']:
-        api = it.get('apiName') or ''
-        if not api.startswith('DA_') or 'set18_mechanicicon' not in (it.get('icon') or ''):
-            continue
-        kind = 'upgraded' if 'upgrade' in api.lower() else 'prismatic' if 'prismatic' in api.lower() else 'base'
-        text = fill(it.get('desc'), it.get('effects') or {})
-        wisps.setdefault(it.get('name') or api, {}).setdefault(kind, text)
-    from tft_player.patch_data import current_overrides
-    patch = current_overrides()
-    for name, variants in patch.get('wisps', {}).items():
-        if name in wisps:
-            for kind, description in variants.items():
-                wisps[name][kind] = description
-    lines = ['# Wisps', '',
-             'Non-champion shop cards. Buying one applies the effect below. N = a number the game data',
-             'does not give; the card in the shop shows the real value and the cost.',
-             'Upgraded = the Radiant version (e.g. from the Blossom trait).',
-             'Kind = what the effect changes: combat (our fights) or economy (gold, XP, rerolls, the shop, champions, items',
-             "kept) - the player's Wisp flag buys or skips by kind (tft_player/wisp_flag.py).", '',
-             '| Wisp | Effect | Upgraded | Kind |', '|---|---|---|---|']
-    # the kinds are ours (request e184), kept from the file being replaced; a new Wisp gets '?' until one is written
-    # (tests/test_run_233832_e184_e187.py checks that every Wisp has one)
-    # (kinds: read by main before clear_generated_reference deletes the file - read here after it, every Wisp got '?'
-    # and the Wisp flag lost every kind: the working tree after game 60)
-    if kinds is None:
-        from tft_player.wisp_flag import wisp_kinds
-        kinds = wisp_kinds()
-    for name, v in sorted(wisps.items()):
-        base = v.get('base') or v.get('prismatic') or ''
-        up = v.get('upgraded') or ''
-        lines.append(f"| {name} | {base} | {up if up != base else 'same text, stronger numbers'} | "
-                     f"{kinds.get(name, '?')} |")
-    # Wisps seen in our own games (card text as read on screen) that the game data lacks
-    if logs is None:
-        logs = (Path(__file__).resolve().parent.parent / 'runs').glob('*/log.jsonl')
-    seen = seen_wisps(logs, wisps, raw['champions'], raw['traits'])
-    if seen:
-        lines += ['', '## Seen in our games, missing from the game data', '',
-                  '| Wisp | Cost seen | Card text (read on screen) |', '|---|---|---|']
-        lines += [f'| {n} | {c} | {d} |' for n, (c, d) in sorted(seen.items())]
+def champions_text(data):
+    lines = ['# Champions', '', 'Ability values are shown by star level. ? marks values unavailable in the lookup.', '',
+             cells('Champion', 'Cost', 'Traits', 'Range', 'HP', 'Armor', 'Ability', 'Unlock'),
+             '|---|---|---|---|---|---|---|---|']
+    roster = (unit for unit in data.champions if unit['shopUnit'])
+    for unit in sorted(roster, key=lambda c: (c['cost'], c['name'])):
+        stats, ability = unit['stats'], unit['ability']
+        unlock = unit['unlock']
+        requirement = ''
+        if unlock:
+            level = f"Level {unlock['levelRequired']}. " if unlock['levelRequired'] else ''
+            requirement = level + unlock['conditions']
+        desc = with_note('champions', unit['name'], ability['desc'])
+        lines.append(cells(unit['name'], unit['cost'], ', '.join(unit['traits']), stats.get('range'),
+                           stats.get('hp'), stats.get('armor'), f"{ability['name']}. {desc}", requirement))
     return '\n'.join(lines)
 
 
-def traits_text(raw):
-    """The traits part of the reference, also usable without rebuilding unrelated data."""
-    from tft_player.trait_text import CHOICES, WHERE, trait_effects
-    lines = ['# Traits', '', 'Effects with the numbers from the game data.', '']
-    for name, t in sorted(raw['traits'].items()):
-        members = sorted(n for n, c in raw['champions'].items() if name in (c.get('traits') or []))
-        lines += [f"## {name}", f"Breakpoints: {t.get('thresholds')}", f"Champions: {', '.join(members)}",
-                  (trait_effects(name) or clean(t.get('description'))) + WHERE.get(name, '')] + \
-                 ([f'Choices: {CHOICES[name]}'] if name in CHOICES else []) + ['']
+def traits_text(data):
+    from tft_player.trait_text import trait_effects
+
+    lines = ['# Traits', '']
+    for trait in sorted(data.traits, key=lambda t: (t.get('type') == 'unique', t['name'])):
+        name = trait['name']
+        lines += [f'## {name}', trait_effects(name), '']
     return '\n'.join(lines)
 
 
-STAT_NAMES = {'AD': 'Attack Damage', 'AP': 'Ability Power', 'AS': 'Attack Speed', 'Armor': 'Armor',
-              'MagicResist': 'Magic Resist', 'Health': 'Health', 'Mana': 'Mana', 'CritChance': 'Crit Chance',
-              'StatOmnivamp': 'Omnivamp', 'BonusDamage': 'Damage Amp'}
-
-
-def tooltip(name):
-    """A MetaTFT board entry that is a game tooltip, not a unit: a sentence, not a name."""
-    return not CATALOG.unit(name) and (len(name.split()) > 4 or name.rstrip()[-1:] in '!.?')
-
-
-def ability_text(desc, variables):
-    """A champion's ability with the game data's numbers: 1/2/3-star values where they differ; N = a number
-    the data does not give (most Set 18 abilities: their damage is computed in-game)."""
-    var = {v['name'].lower(): v.get('value') or [] for v in variables or [] if v.get('name')}
-
-    def num(m):
-        vals = var.get(m.group(1).lower())
-        if not vals or len(vals) < 4:
-            return 'N'
-        k = float(m.group(2)) if m.group(2) else 1.0
-        stars = [round(v * k, 2) for v in vals[1:4]]
-        stars = [int(v) if v == int(v) else v for v in stars]
-        return str(stars[0]) if len(set(stars)) == 1 else '/'.join(map(str, stars))
-    from tft_player.trait_text import ICONS
-    text = re.sub(r'@([A-Za-z0-9_]+)(?:\*([\d.]+))?@', num, desc or '')
-    text = re.sub(r'%i:scale(\w+)%', lambda m: f"({ICONS.get(m.group(1), m.group(1))})", text)
-    return clean(text.replace('\\n', ' '))
-
-
-def items_text():
-    """Every component and completed item: recipe, stats and what it does (game data)."""
-    from tft_player.items import COMPONENTS
-    src = cdragon()
-    by_name = {}
-    for it in src['items']:
-        api = it.get('apiName') or ''
-        n = it.get('name')
-        if not n or not it.get('desc'):
-            continue
-        # the standard item entry (TFT_Item_...) wins over encounter / augment copies
-        if n not in by_name or (api.startswith('TFT_Item_') and not by_name[n]['apiName'].startswith('TFT_Item_')):
-            by_name[n] = it
-
-    def describe(n):
-        it = by_name.get(n)
-        if not it:
-            return '', ''
-        eff = it.get('effects') or {}
-        stats = []
-        for k, label in STAT_NAMES.items():
-            v = eff.get(k)
-            if isinstance(v, (int, float)) and v:
-                frac = v < 1 and k in ('AD', 'BonusDamage', 'CritChance', 'StatOmnivamp')
-                pct = frac or k in ('AS', 'CritChance', 'StatOmnivamp')
-                v = round(v * 100, 1) if frac else v
-                stats.append(f"{v:g}{'%' if pct else ''} {label}")
-        text = fill(re.sub(r'<tftitemrules>.*?</tftitemrules>', '', it['desc'], flags=re.S), eff)
-        text = re.sub(r'%i:\w+%|@TFTUnitProperty[^@]*@|TFT\w+%', '', text)
-        text = re.sub(r'\{\{TFT_Keyword_(\w+)\}\}', '', text).strip()
-        return ', '.join(stats), text
-
-    lines = ['# Items', '', 'Stats and effects from the game data (Community Dragon). N = a number the data does not',
-             'give. Two components on one unit combine into the item.', '', '## Components', '',
-             '| Component | Stats |', '|---|---|']
-    for c in sorted(COMPONENTS):
-        st, text = describe(c)
-        lines.append(f'| {c} | {st or text} |')
-    lines += ['', '## Completed items', '', '| Item | Recipe | Stats | Effect |', '|---|---|---|---|']
-    for item, pair in sorted(RECIPES.items()):
-        st, text = describe(item)
-        lines.append(f'| {item} | {pair[0]} + {pair[1]} | {st} | {text} |')
-    from tft_player.emblems import EMBLEMS
-    lines += ['', '## Emblems', '', 'An emblem gives its holder the trait (a holder that does not have it). Spatula or Frying Pan',
-              '+ a component makes one; augments, orbs and encounters give random emblems of any trait (the only source',
-              'of those with no recipe). Items that build from a Spatula or a Frying Pan (emblems, Tactician\'s items)',
-              'are what U.R.F and Cooking Pot reward.', '', '| Emblem | Recipe |', '|---|---|']
-    for e, pair in sorted(EMBLEMS.items()):
-        lines.append(f"| {e} | {' + '.join(pair) if pair else 'no recipe'} |")
+def items_text(data):
+    lines = ['# Items']
+    for category in ('component', 'completed', 'emblem', 'radiant', 'artifact', 'support', 'consumable', 'special'):
+        lines += ['', f'## {category.title()} items', '',
+                  cells('Item', 'Recipe', 'Stats', 'Effect'), '|---|---|---|---|']
+        for item in sorted(data.items, key=lambda i: i['name']):
+            if item_category(item) == category:
+                lines.append(cells(item['name'], ' + '.join(item['composition']), item['statLine'],
+                                   with_note('items', item['name'], item['desc'])))
     return '\n'.join(lines)
 
 
-def emblems_data(set_number):
-    """{emblem: [Spatula or Frying Pan, component] or None} of this Set, from the game data (its set's item list) ->
-    data/emblems-<set>.json, read by tft_player/emblems.py."""
-    from tft_player.items import COMPONENTS
-    src = cdragon()
-    by_api = {i.get('apiName'): i for i in src['items']}
-    sset = next(s for s in src['setData'] if s.get('mutator') == f"TFTSet{set_number}")
-    key = lambda s: re.sub(r'[^a-z]', '', s.lower())
-    comp = {key(c): c for c in COMPONENTS}
-    out = {}
-    for api in sset.get('items') or []:
-        it = by_api.get(api) or {}
-        n = it.get('name') or ''
-        trait = n[:-len(' Emblem')] if n.endswith(' Emblem') else None
-        if not trait or trait not in CATALOG.traits:
-            continue
-        parts = [comp.get(key(re.sub(r'^\w+?_Component_', '', p))) for p in it.get('composition') or []]
-        recipe = sorted(parts, key=lambda p: (p not in ('Spatula', 'Frying Pan'), p)) if len(parts) == 2 and all(parts) \
-            else None
-        if n not in out or (recipe and not out[n]):
-            out[n] = recipe
-    return out
+def emblems_data(data):
+    """Recipes and recipe-less emblems used in planning prompts."""
+    return {it['name']: [item_name(part) for part in it['composition']] or None
+            for it in data.items if item_category(it) == 'emblem'}
+
+
+def cards_text(title, cards):
+    lines = [f'# {title}', '', cells('Name', 'Description'), '|---|---|']
+    lines.extend(cells(c['name'], c['desc']) for c in sorted(cards, key=lambda row: row['name']))
+    return '\n'.join(lines)
+
+
+def augments_text(data, meta=None):
+    lines = ['# Augments', '', cells('Augment', 'Tier', 'Rarity', 'Description'), '|---|---|---|---|']
+    for row in sorted(data.augments, key=lambda a: (a['name'], a['apiName'])):
+        rating = meta.augments.get(row['name'], {}) if meta else {}
+        lines.append(cells(row['name'], rating.get('tier'), row.get('rarity'),
+                           with_note('augments', row['name'], row['desc'])))
+    return '\n'.join(lines)
 
 
 def clear_generated_reference(out):
-    # The capability audit is maintained data, not a generated reference. Keep it across patch refreshes.
-    # Empty the folder, not remove it: a model session may have it open as its working directory.
-    for p in (out.iterdir() if out.exists() else ()):
-        if p.name == 'augment-harness.json':
-            continue
-        shutil.rmtree(p) if p.is_dir() else p.unlink()
+    # Preserve the audited capability table across factual reference rebuilds.
+    for path in out.glob('*.md'):
+        if path.name in {'README.md', 'game-mechanics.md', 'wisps.md', 'champions.md', 'traits.md',
+                         'items.md', 'augments.md', 'encounters.md', 'charms.md'} or path.name.startswith('patch-'):
+            path.unlink()
+    for path in (out / 'metatft' / 'comps').glob('*.md'):
+        path.unlink()
+    (out / 'metatft' / 'comps.md').unlink(missing_ok=True)
 
 
-def main():
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    from tft_player.wisp_flag import wisp_kinds
-    from tft_player.patch_data import with_note
-    kinds = {k: v for k, v in wisp_kinds(OUT / 'wisps.md').items() if v != '?'}   # ours: read before the folder empties
-    clear_generated_reference(OUT)
-    (OUT / 'metatft' / 'comps').mkdir(parents=True, exist_ok=True)
-    raw = json.loads((Path(__file__).resolve().parent.parent / 'data' / 'factual-catalogue-18.json').read_text(encoding='utf-8'))
-    w = lambda name, text: (OUT / name).write_text(text.strip() + '\n', encoding='utf-8')
+def tooltip(name):
+    from tft_player.catalog import CATALOG
 
-    # patch changes newer than the game data (data/sources/patch-*.md, from the patch notes)
-    patches = sorted((Path(__file__).resolve().parent.parent / 'data' / 'sources').glob('patch-*.md'), key=patch_version)
-    for p in patches:
-        shutil.copy(p, OUT / p.name)
-    newer = patch_lines(patches, sorted(SOURCES.glob('cdragon-tft-*.json'))[-1].stem[12:])
+    return not CATALOG.unit(name) and (len(name.split()) > 4 or name.rstrip()[-1:] in '!.?')
 
-    current_patch = patches[-1].stem[6:] if patches else META.patch
-    w('README.md', f"""# Reference files - TFT Set {raw['set']}, patch {current_patch}
 
-{newer}
-Game data (Community Dragon: {sorted(SOURCES.glob('cdragon-tft-*.json'))[-1].stem[12:]}; champion list
-{raw['source_date']}):
-- game-mechanics.md - rounds, economy (income, interest, streaks, XP, rolling, selling),
-  merging, traits, items, board, augments, carousel, Wisps
-- wisps.md - every Wisp (non-champion shop card): what it does, base and upgraded
-- champions.md - every champion: cost, traits, stats, ability
-- traits.md - every trait: breakpoints and effects
-- items.md - item recipes (component + component = item)
-- augments.md - every augment: description, MetaTFT tier
-
-MetaTFT data (snapshot patch {META.patch}; {META.fetched_at}, ranked Platinum+, last 3 days):
-- metatft/comps.md - all comps: average placement, games, levelling, units, carries
-- metatft/comps/<id>.md - one comp's page: levelling timings,
-  final boards, unit positions, star goals, item builds, trait levels, augments, pro notes
-""")
-
-    w('game-mechanics.md', MECHANICS)
-    w('wisps.md', wisps_text(raw, kinds=kinds))
-
-    game = cdragon()['sets'][str(raw['set'])]
-    abilities = {re.sub(r'\s*\((\w+)\)', r' \1', c['name']): c.get('ability') or {} for c in game['champions']}
-    lines = ['# Champions', '', 'Ability numbers from the game data: 1/2/3-star values; N = a number the game data does',
-             'not give (shown on the unit\'s ability tooltip in game).', '',
-             '| Champion | Cost | Traits | Range | HP | Armor | Ability |', '|---|---|---|---|---|---|---|']
-    for name, c in sorted(raw['champions'].items(), key=lambda kv: (kv[1]['base_cost'], kv[0])):
-        st = c.get('stats') or {}
-        ab = abilities.get(name) or {}
-        text = ability_text(ab.get('desc') or (c.get('ability') or {}).get('description'), ab.get('variables'))
-        text = with_note('champions', name, text)
-        lines.append(f"| {name} | {c['base_cost']} | {', '.join(c.get('traits') or [])} | {st.get('range')} | "
-                     f"{st.get('hp')} | {st.get('armor')} | {ab.get('name') or (c.get('ability') or {}).get('name', '')}: "
-                     f"{text} |")
-    w('champions.md', '\n'.join(lines))
-
-    w('traits.md', traits_text(raw))
-
-    # the emblems first: items.md lists them from that file
-    (Path(__file__).resolve().parent.parent / 'data' / f"emblems-{raw['set']}.json").write_text(
-        json.dumps({'source': sorted(SOURCES.glob('cdragon-tft-*.json'))[-1].name, 'emblems': emblems_data(raw['set'])},
-                   indent=1) + '\n', encoding='utf-8')
-    from tft_player.emblems import reload
-    reload()
-    w('items.md', items_text())
-
-    lines = ['# Augments', '', 'Tier: MetaTFT expert tier list (S best).', '', '| Augment | Tier | Rarity | Description |',
-             '|---|---|---|---|']
-    names = sorted(set(META.augments) | set(CATALOG.augments))
-    for n in names:
-        m = META.augments.get(n) or {}
-        desc = m.get('desc') or clean((CATALOG.augments.get(n) or [{}])[0].get('description'))
-        # Keep patch facts after the legacy description's display limit.
-        lines.append(f"| {n} | {m.get('tier') or '-'} | {m.get('rarity') or '-'} | "
-                     f"{with_note('augments', n, clean(desc)[:260])} |")
-    w('augments.md', '\n'.join(lines))
+def comp_pages(META, w):
+    from tft_player.catalog import CATALOG
 
     lines = ['# MetaTFT comps', '', 'Average placement is over ranked Platinum+ games in the last 3 days (lower is better).',
              '', '| Id | Comp | Avg place | Games | Levelling | Units | Carries |', '|---|---|---|---|---|---|---|']
@@ -439,8 +226,55 @@ MetaTFT data (snapshot patch {META.patch}; {META.fetched_at}, ranked Platinum+, 
             page += ['## Pro notes', *[f'- {n}' for n in g['pro_notes']], '']
         (OUT / 'metatft' / 'comps' / f'{c.id}.md').write_text('\n'.join(page) + '\n', encoding='utf-8')
     w('metatft/comps.md', '\n'.join(lines))
-    n = sum(1 for _ in OUT.rglob('*.md'))
-    print(f'{OUT}: {n} files, {sum(p.stat().st_size for p in OUT.rglob("*.md")) // 1024} KB')
+
+
+def main():
+    from tools import build_factual_catalogue
+
+    data = load()
+    build_factual_catalogue.main(data.path)
+    from tft_player.meta import META
+
+    generated = data.raw['_metadata'].get('generated') or ''
+    patches = sorted(SOURCES.glob('patch-*.md'), key=patch_version)
+    meta_current = str(META.patch or '').split('.', 1)[0].strip() == str(data.set)
+    clear_generated_reference(OUT)
+    (OUT / 'metatft' / 'comps').mkdir(parents=True, exist_ok=True)
+
+    def write(name, text):
+        (OUT / name).write_text(text.strip() + '\n', encoding='utf-8')
+
+    for patch in patches:
+        shutil.copyfile(patch, OUT / patch.name)
+    current_patch = patches[-1].stem[6:] if patches else 'unknown'
+    meta_summary = ('See metatft/comps.md for the current ranked comp snapshot.' if meta_current
+                    else 'The local MetaTFT ranked comp snapshot belongs to an earlier set.')
+    write('README.md', f"""# Reference files - TFT Set {data.set}, patch {current_patch}
+
+{patch_lines(patches, generated[:10])}
+MetaTFT game lookup {data.path.name}, generated {generated}.
+- game-mechanics.md covers rounds, economy, shop, unlocks, units and items.
+- champions.md covers shop champions, traits, stats, abilities and unlock conditions.
+- traits.md covers all trait effects and breakpoints.
+- items.md covers all item categories, recipes, stats and effects.
+- augments.md lists augment effects and rarities.
+- encounters.md and charms.md list encounter and charm effects.
+
+{meta_summary}
+""")
+    write('game-mechanics.md', MECHANICS.format(set_number=data.set))
+    write('champions.md', champions_text(data))
+    write('traits.md', traits_text(data))
+    write('items.md', items_text(data))
+    write('augments.md', augments_text(data, META if meta_current else None))
+    write('encounters.md', cards_text('Encounters', data.encounters))
+    write('charms.md', cards_text('Charms', data.charms))
+    (ROOT / 'data' / f'emblems-{data.set}.json').write_text(
+        json.dumps({'source': data.path.name, 'emblems': emblems_data(data)}, indent=2, ensure_ascii=False) + '\n',
+        encoding='utf-8')
+    if meta_current:
+        comp_pages(META, write)
+    print(f'Set {data.set} reference: {len(list(OUT.rglob("*.md")))} Markdown files')
 
 
 if __name__ == '__main__':

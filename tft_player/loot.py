@@ -137,11 +137,12 @@ def find_beams(frame: np.ndarray):
     reg = frame[y0:y1, x0:x1:2].astype(np.int16)       # beams are >= 10 px wide: every 2nd column
     r, g, b = reg[..., 0], reg[..., 1], reg[..., 2]
     yellow = (r > 200) & (g > 160) & (b < 120) & (r - b > 110)
+    core = (g > 215) & (b < 75)    # a loot beam has a bright yellow core; the arena trim is orange
     out = []
     for c in np.where(yellow.sum(axis=0) >= BEAM_MIN * s)[0]:
         ys = np.where(yellow[:, c])[0]
         run = max(np.split(ys, np.where(np.diff(ys) > 4 * s)[0] + 1), key=len)
-        if not (len(run) >= BEAM_MIN * s and run[-1] - run[0] <= BEAM_MAX * s):
+        if not (len(run) >= BEAM_MIN * s and run[-1] - run[0] <= BEAM_MAX * s and core[run, c].mean() >= 0.75):
             continue
         x = (x0 + 2 * c - w / 2) / s + 960
         if out and abs(out[-1][0] - x) <= 12:

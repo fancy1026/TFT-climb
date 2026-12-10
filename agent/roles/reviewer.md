@@ -72,12 +72,8 @@ Grade every decision the packet lists for each round:
 - rolling: rerolls, paid or free, used or kept, and at what level. A free reroll does not expire: spending it now and
   keeping it for a later roll are both options - weigh what each finds, with the shop odds at this level and later.
 - buys_sells: units bought, sold or kept.
-- augment, carousel, wisp, container: each choice made in the round (one row per Wisp and per container choice). The
-  round lists every Wisp it showed with its price, effect, the player's answers and what happened: grade what buying or
-  skipping it did against the round's other uses of that gold, at that HP and round; one the player answered "buy"
-  that was not bought is an execution fault, and goes in your harness list. A Wisp a roll rolled past unanswered is a
-  choice too. A container choice is graded against each of its listed options (their effects are in brackets) and
-  what the board already has.
+- augment, carousel, container: each choice made in the round (one row per container choice). A container choice is
+  graded against each of its listed options (their effects are in brackets) and what the board already has.
 - a 5-cost champion on the bench with no copy fielded (the round's line) is part of the board decision: grade the board
   against the one that fields it.
 
@@ -96,10 +92,8 @@ line, and goes in your harness list); a decision that was right but was carried 
   tank item on the strongest tank, an armor or MR reduction where the board's damage type needs it; a spare item given
   to a minor unit while the carry or a key unit lacks one; two single components that make an item.
 - containers: every orb, anvil or container owned that round and not opened or used.
-- the bench: units outside the comp (bought, or arrived from loot, the carousel or a Wisp) still on the bench a round
+- the bench: units outside the comp (bought, or arrived from loot or the carousel) still on the bench a round
   after they arrived, however they were sold in the end; cheap copies toward a 3-star not bought.
-- Wisps: in the stages where Wisps matter, a round with none bought - did any roll look for one, and what would one
-  have done in that fight?
 - positioning: relations within our own board need no enemy formation - a unit whose item or trait acts on the
   enemies near it (armor or MR reduction, an aura, a pair) placed away from the units it serves, the carry where it is
   reached first. Grade those; keep "uncertain" for what depends on the enemy's board.
