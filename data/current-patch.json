@@ -144,5 +144,12 @@
   "augments": {
     "Lifeguard on Duty": "Passive AD per second is 9%.",
     "Heartsteel Prismatic Tour": "Mitigate 130,000, deal 125,000 physical damage and 75,000 magic damage."
+  },
+  "trait_breakpoints": {
+    "DA_OceanSong19": [
+      3,
+      5,
+      7
+    ]
   }
 }

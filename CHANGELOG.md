@@ -1,5 +1,20 @@
 # Changelog
 
+## Set 19 update - 2026-12-11
+
+Found in a full climb cycle on Juggernaut Ashe (learned from a strong player's Set 19 game, one Normal game, every
+after-game step).
+
+- Agents: when Antigravity's quota runs out, the agents and the player switch to `agy_fallback_model` (Codex by
+  default) until it resets, with the stage digest handed over.
+- Strong players' games: searches name the current set, skip videos titled with another set or patch, and keep only
+  uploads from the set's first patch on. One game is enough to learn a comp (`MIN_GAMES = 1`). Normal-queue climbs
+  learn the comp first, like Ranked.
+- Chinese-client videos: champion names in a Chinese shop are read (`data/sources/champ-names-zh.json`).
+- Harness: buys get a bench slot only when their landing is seen and merges when the 2-star badge shows; automatic
+  levelling stops at a reroll comp's roll level; Beach Pop's breakpoints (3/5/7) are corrected; Salvager clears the
+  unit's items and automatic combines skip items with no use on the holder; level 7->8 costs 60 XP.
+
 ## Set 19 (patch 19.1, "Prismatic Tour") - 2026-12-10
 
 ### The harness (same as TFT Harness v0.3.0)

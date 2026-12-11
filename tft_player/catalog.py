@@ -35,7 +35,10 @@ class Catalog:
             self.units[name] = Unit(name, int(c['base_cost']), tuple(c.get('traits') or ()),
                                     float(st.get('range') or 1), float(st.get('hp') or 0),
                                     float(st.get('armor') or 0), c.get('shop_tier'), c.get('pool_count'))
-        self.traits = {k: tuple(v.get('thresholds') or ()) for k, v in d['traits'].items()}
+        # Drop 0-threshold placeholders (Set 19 data ships [0] on non-combat/placeholder traits, which otherwise
+        # made Beach Pop 2 report active and let x31 displace Beach Pop 3 units in game 90 2-5).
+        self.traits = {k: tuple(b for b in (v.get('thresholds') or ()) if isinstance(b, int) and b > 0)
+                       for k, v in d['traits'].items()}
         self.non_unique_traits = {name: self.traits[name] for name, t in d['traits'].items()
                                   if t.get('type') != 'unique'}
         self.augments = dict(d['augments'])

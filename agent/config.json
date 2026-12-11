@@ -8,6 +8,8 @@
  "strategy": "model",
  "fallback_model": "claude:claude-opus-5-5",
  "fallback_effort": "medium",
+ "agy_fallback_model": "codex:gpt-6.2-sol",
+ "agy_fallback_effort": "high",
  "wait_for_codex": false,
  "video": "hq"
 }

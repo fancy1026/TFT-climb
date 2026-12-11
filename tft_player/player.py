@@ -894,13 +894,8 @@ class Player:
         from tft_player.comp_rules import TANK_TRAITS, eighth_units
         for lv in (8, 9):
             want.update(eighth_units(comp.name, lv))
-        # a unit on none of the comp's boards and with no tank trait is no candidate for this comp's board at all: it
-        # is sold as soon as it is benched, whatever a plan says of it (the owner, game 78 x28.2: "the bench cait still
-        # not sold, which has 2 items wasted. It is not in the comp, it should be sold immediately, does not need the
-        # model decision"; x28.4: "field brawler / juggernaut etc. to enable tanky traits")
-        useless = {u.id for u in self.roster.bench() if u.name and CATALOG.unit(u.name) and u.name not in want
-                   and not set(CATALOG.unit(u.name).traits) & set(TANK_TRAITS)}
-        self._comp_cleanup_ids |= useless
+        want.update(n for n, star in (getattr(self, 'auto_buy', None) or {}).items() if star)
+        want.update(u.name for u in self.roster.board() if u.name)
         rp = getattr(self, 'round_plan', None)
         keep = set(getattr(self.brain, 'protected', ()) or ())
         if rp:
@@ -924,6 +919,12 @@ class Player:
                 planned(rp.p.get(key))
         want.update(u.name for u in self.roster.units if u.id in keep and u.name)
         want |= getattr(self, 'named_next', None) or set()     # the last reply's "next" and notes
+        # a unit on none of the comp's boards, fielded board, or active plan and with no tank trait is sold as soon as
+        # it is benched (the owner, game 78 x28.2/x28.4); fielded units and fast_rr/plan targets stay protected
+        useless = {u.id for u in self.roster.bench() if u.name and CATALOG.unit(u.name)
+                   and u.name not in want and u.id not in keep
+                   and not set(CATALOG.unit(u.name).traits) & set(TANK_TRAITS)}
+        self._comp_cleanup_ids |= useless
         free_items = sum(not it for it in (getattr(self, 'bench_items', None) or ()))
         tried = self.__dict__.setdefault('_comp_cleanup_tries', {})
         for u in self.roster.bench():
@@ -2291,7 +2292,7 @@ class Player:
             return []
         key = lambda n: ' '.join(str(n).lower().replace("'", '').split())
         units = [u for u in roster.units if not getattr(u, 'missing', False) and u.name]
-        bench = [b for b in (getattr(self, 'bench_items', None) or []) if b]
+        bench_counts = Counter(key(b) for b in (getattr(self, 'bench_items', None) or []) if b)
         recipe = {key(k): v for k, v in RECIPES.items()}
         parts = []
         for champ, items in wanted.items():
@@ -2304,7 +2305,13 @@ class Player:
                 elif held:
                     where.append(f'{item} on {held[0].name}')
                 elif key(item) in recipe:
-                    have = [c for c in recipe[key(item)] if any(key(b) == key(c) for b in bench)]
+                    rem = Counter(bench_counts)
+                    have = []
+                    for c in recipe[key(item)]:
+                        ck = key(c)
+                        if rem[ck] > 0:
+                            have.append(c)
+                            rem[ck] -= 1
                     where.append(f'{item} not built ({" + ".join(recipe[key(item)])}; on the item bench: '
                                  f'{", ".join(have) or "neither"})')
                 else:
@@ -3288,6 +3295,7 @@ class Player:
             # (no choice screen opens during a carousel; its OCR check would slow the chase)
             if (not in_carousel or self.choice) and self.watch_choice(frame, scr):
                 return
+            self.release_stale_model(scr)
             if scr.augments:
                 self.augment_gone = None
                 self.handle_augment(scr)
@@ -3346,6 +3354,8 @@ class Player:
                     # before the first bench check, so slot 1 looked free
                     self._bench_at = time.time()
                     self.bench_perception(frame, bench_seen, scr, planning=True, containers_only=True)
+                    if self.auto_open_container(scr):
+                        return              # opened a confirmed container at round start before back-to-back calls
                 if settled:
                     # every bench slot's state (unit / empty / container / unknown / obscured) before
                     # the roster is checked against it: containers occupy slots, and an unreadable
@@ -5143,6 +5153,10 @@ class Player:
                 self.round_plan = planner.RoundPlan(plan, stage, shop_at_plan, known=known, names=names, gold=gold0)
                 self.round_plan.kind = kind
                 self.round_plan.source_seq = seq
+                if phase == 'planning' and not self.phase.planning:
+                    dropped = self.round_plan.drop_rolls(self.roster)
+                    if dropped:
+                        self.log(ev='rolls_dropped', stage=stage, rolls=dropped, why='planning reply arrived in combat')
                 credit(self.round_plan)
                 self.plan_rejected(errs, stage)
                 self.tell_board_after(plan, stage)
@@ -5198,6 +5212,10 @@ class Player:
                     self.round_plan = planner.RoundPlan(plan, stage, shop_at_plan, known=known, names=names, gold=gold0)
                     self.round_plan.kind = kind
                     self.round_plan.source_seq = seq
+                    if phase == 'planning' and not self.phase.planning:
+                        dropped = self.round_plan.drop_rolls(self.roster)
+                        if dropped:
+                            self.log(ev='rolls_dropped', stage=stage, rolls=dropped, why='planning reply arrived in combat')
                     credit(self.round_plan)
                     self.brain.protected = self.round_plan.protected_ids()
                     self.plan_rejected(full_errs, stage)
@@ -6154,7 +6172,19 @@ class Player:
             track.taken(src)                     # off the bench; the items below move up
             Player.bench_shifted(self, src)
         if is_consumable(item):
-            if is_duplicator(item) and unit.name:
+            from tft_player.items import is_salvager
+            if is_salvager(item):
+                # Salvager strips and breaks down all items on the unit (game 90 3-5: leaving unit.items populated
+                # made items_kept resurrect Sterak's Gage after Salvager and let combine_components fire early).
+                old = list(unit.items or [])
+                unit.items.clear()
+                unit.items_read = False
+                unit.items_check = True
+                self.reread = getattr(self, 'reread', set()) | {unit.id}
+                self._unit_items_at = 0
+                self.log(ev='item_delivery', status='salvaged', stage=scr.stage, unit_id=unit.id,
+                         salvaged=old, tool=item)
+            elif is_duplicator(item) and unit.name:
                 # the game puts a 1-star copy on the bench (leftmost free slot) and merges 3 copies
                 self.roster.last_merge = None
                 copy = self.roster.bought(unit.name, ours=True)
@@ -6325,11 +6355,6 @@ class Player:
             said = None if about_other(said, item) else said
             self.log(ev='give_fast', stage=stage, item=item, unit=repr(unit), slot=src, how=how, ok=False, said=said,
                      ms=ms)
-            # a drop that left the slot full may have taken another item from it: the slot's name was our record, not
-            # a read, so the next give from it reads the tooltip first (run 20261210-162128 3-2: an item came back to
-            # the bench as a trait added another, the record put it in the wrong slot, and both drops of
-            # "Sterak's Gage" were the other item)
-            track.text[src] = track.fresh[src] = False
             if said:
                 self.log(ev='game_refused', stage=stage, item=item, unit=repr(unit), said=said)
                 self.fail_cause = (f'the game refused it: "{said}" ({item} is still on the item bench; {unit} holds '
@@ -6933,17 +6958,28 @@ class Player:
 
     def container_waiting(self, scr):
         """A container on the bench that this planning phase has not opened yet, while there is time to open it (more than
-        OPEN_LATE_S left) and the round plan has no steps left now - its moves and gives come first."""
+        OPEN_LATE_S left) and no urgent board move or all-in roll-down must run first."""
         if not getattr(self.phase, 'planning', False) or not self.auto_open or scr.timer is None:
             return False
         if scr.timer <= self.OPEN_LATE_S:
             return False
         rp = getattr(self, 'round_plan', None)
-        if rp is not None and rp.stage == scr.stage and not getattr(rp, 'steps_done', False):
-            return False
+        if rp is not None and rp.stage == scr.stage:
+            hp = scr.hp if scr.hp is not None else getattr(rp, 'last_hp', None)
+            if rp.all_in(hp) or rp.moves_pending(self.roster):
+                return False
         tried = getattr(self, '_auto_tried', set())
         return any(o.get('kind') == 'interactable' and (slot, scr.stage) not in tried
                    for slot, o in (getattr(self, 'bench_objs', None) or {}).items())
+
+    def release_stale_model(self, scr):
+        """Release a model reservation if opening a container produced no detected choice screen within 8 s."""
+        held = getattr(self, 'model_reserved', None)
+        if held and not self.choice and time.time() - held > 8.0:
+            from tft_player import coach
+            self.model_reserved = None
+            coach.release_model()
+            self.log(ev='model_released', stage=scr.stage, why='no choice screen after opening')
 
     def auto_open_container(self, scr):
         """A container is on the bench: if the model is free RIGHT NOW, hold it (coach.reserve_model) and open
@@ -6951,11 +6987,8 @@ class Player:
         the fight. Never open and then wait for the model (the user, 2026-10-05). The held model is given
         back when the choice call ends, or when no choice screen came."""
         from tft_player import coach
+        self.release_stale_model(scr)
         held = getattr(self, 'model_reserved', None)
-        if held and not self.choice and time.time() - held > 8.0:          # opened, but no choice screen came
-            self.model_reserved = None
-            coach.release_model()
-            self.log(ev='model_released', stage=scr.stage, why='no choice screen after opening')
         if not self.auto_open or self.choice or self.plan_pending or coach.STOPPED or held:
             return False
         if scr.timer is not None and scr.timer <= 1 and self.phase.planning:
@@ -7063,8 +7096,8 @@ class Player:
             self.log(ev='bench_blocked', stage=scr.stage, slots=blocked)
         self.roster.blocked = blocked
 
-    CHOICE_TITLE = (860, 812, 1060, 846)        # "Choose One" above a row of option cards
-    CHOICE_TIMER = (1068, 835, 1105, 863)      # game 65 calls/0013-0.jpg: 26, separate from fight timer 2
+    CHOICE_TITLE = (860, 818, 1060, 860)        # "Choose One" above a row of option cards (Set 18 and Set 19)
+    CHOICE_TIMER = (1045, 835, 1105, 880)       # choice timer next to the bar (Set 18 and Set 19)
     CHOICE_MARGIN = 4.0
 
     def read_choice(self, frame):
@@ -8054,6 +8087,8 @@ class Player:
         """Publish a positive identity fact and cancel stale intent in every owning plan."""
         if before[0] == unit.name:
             return
+        if before[0] is None and unit.name:
+            self.roster.claim_unlocated(unit.name, 3 ** (unit.star - 1))
         unit.identity_corrected = True
         unit.marks.clear()
         seen = set()
@@ -8436,6 +8471,7 @@ class Player:
             if u is None:
                 u = Owned(name, stars or 1, loc, ours=True)
                 self.roster.add(u)
+                self.roster.claim_unlocated(name, 3 ** (u.star - 1))
             u.loc, u.unverified, u.missing = loc, None, None
             u.sure, u.star_assumed = True, False
             u.items = [i for i in items if i != 'unknown']
@@ -10278,7 +10314,7 @@ class Player:
             return (np.abs(a_ - b_) > 40).mean() > 0.1
 
         def card_gone(i, sig0):
-            return self.wait_card(i, sig0, 0.45, strip_changed)
+            return self.wait_card(i, sig0, 0.45, strip_changed, shop0=names, gold0=gold)
 
         def redrawn(sig0, need, timeout=1.0):
             """Wait until at least `need` card strips differ from sig0 and the shop stands still."""
@@ -11233,8 +11269,10 @@ class Player:
                 copies = [x for x in self.roster.units if x is not u and (x.name is None or
                                                                          (x.name == u.name and x.star == u.star))
                           and (x.missing or x.loc not in visible)]
-                if len(copies) < 2:
-                    self.log(ev='star_rise_ignored', stage=scr.stage, unit=repr(u), read=star, copies=len(copies))
+                unlocated = self.roster.unlocated_copies(u.name, u.star, stage=scr.stage) if u.name else []
+                if len(copies) + len(unlocated) < 2:
+                    self.log(ev='star_rise_ignored', stage=scr.stage, unit=repr(u), read=star,
+                             copies=len(copies) + len(unlocated))
                     # the state says what the screen shows until the panel settles it (game 80 5-5: Brambleback's
                     # 2-star badge read 3 times, the panel read only at 5-6; the state said 1-star, and a fourth copy
                     # was bought)
@@ -11256,6 +11294,8 @@ class Player:
                     self.log(ev='star_drop_check', stage=scr.stage, unit=repr(u), read=star)
                 continue
             old, gone = self.roster.set_star(u, star, visible)
+            if star > old and u.name:
+                self.__dict__.get('_purchase_merges', {}).pop(u.name, None)
             u.badge_star = None
             self.log(ev='star_corrected', stage=scr.stage, unit=repr(u), was=old, now=star,
                      used=[repr(x) for x in gone])
@@ -11386,6 +11426,7 @@ class Player:
         if u is None:
             u = Owned(name, stars or 1, loc, ours=True)
             self.roster.add(u)
+            self.roster.claim_unlocated(name, 3 ** (u.star - 1))
         u.loc, u.missing, u.unverified = loc, None, None
         if by_game:
             u.auto_placed = True
@@ -11565,16 +11606,18 @@ class Player:
         """Track a confirmed shop event while its landing or upgrade is observed."""
         if REPLAY:
             return self.roster.bought(name)
-        copies = [u for u in self.roster.copies(name) if u.info and not u.unverified]
+        located = [u for u in self.roster.copies(name) if u.info and not u.unverified]
+        unlocated = self.roster.unlocated_copies(name, 1, stage=scr.stage)
+        copies = located + unlocated
         receipt = Owned(name, 1, ('purchase',), ours=True)
         receipt.bought_at, receipt.buy_stage = time.time(), scr.stage
         receipt.shop = getattr(self, '_buy_ack_shop', None)
         # A fighting copy can merge on return. Keep the purchase tied to the copies we held at the click.
         pending = self.__dict__.setdefault('_purchase_merges', {})
-        if len(copies) == 2 and name not in pending:
+        if len(copies) >= 2 and name not in pending:
             twos = [u for u in self.roster.copies(name, 2) if not u.unverified]
             receipt.cascade = twos if len(twos) == 2 else []
-            pending[name] = (*copies, receipt)
+            pending[name] = (copies[0], copies[1], receipt)
         self._unlocated_purchase = (scr.stage, before, receipt)
         end, last = time.time() + 1.5, None
         while (before is not None or name in pending) and time.time() < end:
@@ -11588,9 +11631,9 @@ class Player:
                 if placed is not None:
                     return placed
                 break
+        self.roster.add_unlocated(receipt)
         self.log(ev='buy_landing_unseen', stage=scr.stage, unit=name, purchase=receipt.id,
-                 merge_pending=name in pending)
-        receipt.pending_buy = self.roster.buy_unconfirmed(name)
+                 merge_pending=name in pending, unlocated=len(unlocated) + 1)
         return None
 
     @staticmethod
@@ -11607,7 +11650,8 @@ class Player:
 
     @staticmethod
     def observed_merge(group, star, kinds, badges, board_home, landing_loc):
-        survivors = [u.loc for u in group if badges.get(u.loc) == star and (board_home or not u.on_board)]
+        survivors = [u.loc for u in group if u.loc != ('purchase',) and badges.get(u.loc) == star
+                     and (board_home or not u.on_board)]
         if landing_loc is not None and badges.get(landing_loc) == star:
             survivors.append(landing_loc)
         if len(survivors) != 1:
@@ -11615,11 +11659,12 @@ class Player:
         survivor = survivors[0]
         # An unread slot is no proof of consumption. Board bars only refer to our hexes at home in planning.
         if any((not board_home or u.loc in badges) if u.loc[0] == 'board' else kinds[u.loc[1]] != 'empty'
-               for u in group if u.loc != survivor):
+               for u in group if u.loc != survivor and u.loc != ('purchase',)):
             return None
         return survivor
 
     def observe_purchases(self, frame, scr):
+        self.roster.prune_unlocated(scr.stage)
         pending = getattr(self, '_purchase_merges', {})
         landing = getattr(self, '_unlocated_purchase', None)
         if landing:
@@ -11635,10 +11680,15 @@ class Player:
         for u in self.roster.units:
             if u.name and not u.bench_only and not (u.missing or u.unverified or u.loc == UNPLACED_BOARD) and u.star < 3:
                 groups.setdefault((u.name, u.star), []).append(u)
-        merges = [(star + 1, copies, None) for (_, star), copies in groups.items() if len(copies) == 3]
+        for r in self.roster.unlocated_buys:
+            if r.name and not r.bench_only and (r.name, r.star) in groups:
+                groups[(r.name, r.star)].append(r)
+        merges = [(star + 1, copies[:3], None) for (_, star), copies in groups.items() if len(copies) >= 3]
+        valid_copy = lambda u: ((u in self.roster.units and not u.unverified)
+                                or (u.loc == ('purchase',) and u in self.roster.unlocated_buys))
         for name, (first, second, receipt) in list(pending.items()):
             if (scr.stage not in (receipt.buy_stage, Phase.next_stage(receipt.buy_stage))
-                    or any(u not in self.roster.units or u.unverified for u in (first, second))):
+                    or any(not valid_copy(u) for u in (first, second))):
                 del pending[name]
                 self.log(ev='merge_unresolved', stage=scr.stage, unit=name, purchase=receipt.id)
             elif all(u.loc != UNPLACED_BOARD for u in (first, second)) and any(u.star == 1 for u in (first, second)):
@@ -11661,7 +11711,7 @@ class Player:
         self._purchase_landing_seen = None
         loc = self.observed_landing(landing[1][0], kinds) if landing and landing[1] else None
         for star, copies, receipt in merges:
-            if any(u not in self.roster.units for u in copies):
+            if any(not valid_copy(u) for u in copies):
                 continue
             bought_loc = loc if receipt is not None and landing and landing[2] is receipt else None
             survivor = self.observed_merge(copies, star, kinds, badges, board_home, bought_loc)
@@ -11681,6 +11731,8 @@ class Player:
                 if landing and landing[2] is receipt:
                     self._unlocated_purchase = landing = None
                 self.clear_pending_buy(receipt)
+            else:
+                pending.pop(keep.name, None)
         if not landing or loc is None or badges.get(loc) not in (None, 1):
             return
         _, (_, old_badges), receipt = landing
@@ -11688,7 +11740,8 @@ class Player:
             copies = pending[receipt.name][:2]
             # A first badge on the board or a vanished copy can be the start of an upgrade in this same frame.
             if ((not board_home and any(u.on_board for u in copies))
-                    or any(badges.get(u.loc) != 1 or old_badges.get(u.loc) != 1 for u in copies)):
+                    or any(u.loc != ('purchase',) and (badges.get(u.loc) != 1 or old_badges.get(u.loc) != 1)
+                           for u in copies)):
                 return
         key = (receipt.id, loc)
         self._purchase_landing_seen = key
@@ -11705,6 +11758,8 @@ class Player:
         other = self.roster.at(loc)
         if other is not None:
             other.missing = f'its bench slot {loc[1]} was empty before a confirmed purchase'
+        if receipt in self.roster.unlocated_buys:
+            self.roster.unlocated_buys.remove(receipt)
         receipt.loc = receipt.bought_loc = loc
         receipt.sure = True
         self.roster.add(receipt)
@@ -11897,7 +11952,8 @@ class Player:
                 # a champion bought leaves its shop slot: the card's name strip changes (pixels, ~0.03 ms a look) - no
                 # HUD read per look (the owner, 2026-11-08: an auto-buy took 2.6 s; its wait read the whole HUD, ~0.8 s
                 # a read, until the gold dropped). A refused click (gold, a full bench) leaves the card where it is
-                ok = self.wait_card(a.arg, sig0, 1.0, lambda a_, b_: (np.abs(a_ - b_) > 40).mean() > 0.1)
+                ok = self.wait_card(a.arg, sig0, 1.0, lambda a_, b_: (np.abs(a_ - b_) > 40).mean() > 0.1,
+                                    shop0=scr.shop, gold0=gold0)
             else:
                 ok = self.wait_for(lambda s: s.shop[a.arg] is None and not s.shop_raw[a.arg]
                                    or s.gold is not None and gold0 is not None and s.gold < gold0, timeout=2.5)
@@ -12378,26 +12434,42 @@ class Player:
             return True
         return False
 
-    def wait_card(self, i, sig0, timeout, changed):
+    def wait_card(self, i, sig0, timeout, changed, shop0=None, gold0=None):
         """Shop card i was bought: its strip differs from sig0 (the card left the slot), on two frames in a
-        row. A new shop or a covered shop changes other strips too."""
+        row. A new shop or a covered shop changes other strips too; when another strip changes at the same time
+        (pair/upgrade glow on a duplicate card or affordability dimming after gold drops), one read_shop confirms
+        the slot emptied and the rest of the shop stayed intact."""
         self._buy_ack_shop = None
         if REPLAY:
             return True
         if sig0 is None:
             return False
-        end, streak, last = time.time() + timeout, 0, None
+        end, streak, gone_i, last, checked_at = time.time() + timeout, 0, 0, None, 0.0
         while time.time() < end:
             got = self.cap.read()                # (the next frame: its wait is the pace, no sleep)
             if got is None or got[1] == last:
                 continue
             last = got[1]
             sig = self.reader.shop_sig(got[0])
-            gone = changed(sig[i], sig0[i]) and not any(changed(sig[j], sig0[j]) for j in range(5) if j != i)
-            streak = streak + 1 if gone else 0
+            i_changed = changed(sig[i], sig0[i])
+            others = any(changed(sig[j], sig0[j]) for j in range(5) if j != i)
+            gone_i = gone_i + 1 if i_changed else 0
+            streak = streak + 1 if i_changed and not others else 0
             if streak >= 2:
                 self._buy_ack_shop = sig
                 return True
+            if gone_i >= 2 and others and time.time() - checked_at >= 0.25:
+                checked_at = time.time()
+                gold, shop, raw = self.reader.read_shop(got[0])
+                if (shop[i] is None and not raw[i]
+                        and (gold0 is None or (gold is not None and gold < gold0))):
+                    other_slots = [j for j in range(5) if j != i and shop0 and shop0[j]]
+                    same_shop = (not other_slots
+                                 or (all(shop[j] in (None, shop0[j]) for j in other_slots)
+                                     and any(shop[j] == shop0[j] for j in other_slots)))
+                    if same_shop:
+                        self._buy_ack_shop = sig
+                        return True
         return False
 
     def park_tactician(self, scr):

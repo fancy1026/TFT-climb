@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import time
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -67,19 +68,55 @@ def yt_dlp():
                                                               Path(sys.executable).with_name('yt-dlp')) if p.exists()), None)
 
 
-def search_youtube(query, n=12):
-    """Full-length videos for a query on YouTube (yt-dlp search, no login): [{"url", "id", "duration", "channel",
-    "title"}], also merged into agent/sources/videos.jsonl. A strong player's game of the comp, for the reflection
-    (the owner, 2026-10-29: "learn from how others play the same comp via videos")."""
-    exe = yt_dlp()
-    if not exe:
+def first_patch_date(set_number):
+    path = ROOT / 'data' / 'sources' / f'patch-{set_number}.1.md'
+    try:
+        notes = path.read_text(encoding='utf-8')
+    except OSError:
+        notes = ''
+    dates = re.findall(r'\b\d{4}-\d{2}-\d{2}\b', notes.split('\n', 1)[0])
+    if not dates:
+        # Fall back to the earliest date in the notes or current patch metadata, including the snapshot name.
+        try:
+            patch = json.loads((ROOT / 'data' / 'current-patch.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            patch = {}
+        metadata = json.dumps(patch) if str(patch.get('patch', '')).startswith(f'{set_number}.') else ''
+        dates = re.findall(r'\b\d{4}-\d{2}-\d{2}\b', notes + '\n' + metadata)
+    try:
+        return date.fromisoformat(min(dates))
+    except ValueError:
+        return None
+
+
+def title_matches_set(title, set_number):
+    versions = re.findall(r'\b(?:tft\s*)?(?:set|season|patch|s)[\s:#_-]*(\d+)\b|\bv?(\d{1,2})\.\d{1,2}[a-z]?\b',
+                          title, re.IGNORECASE)
+    return all(int(named or bare) == set_number for named, bare in versions)
+
+
+def youtube_upload_date(exe, url):
+    try:
+        r = subprocess.run([exe, '--skip-download', '--print', 'upload_date', url], capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=30)
+        value = r.stdout.strip()
+        if r.returncode == 0 and re.fullmatch(r'[0-9]{8}', value):
+            return date.fromisoformat(value)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return None
+
+
+def flat_youtube(exe, query, n):
+    try:
+        r = subprocess.run([exe, '--flat-playlist', '--print', '%(id)s\t%(duration)s\t%(channel)s\t%(title)s',
+                            f'ytsearch{n}:{query}'], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
         return []
-    r = subprocess.run([exe, '--flat-playlist', '--print', '%(id)s\t%(duration)s\t%(channel)s\t%(title)s',
-                        f'ytsearch{n}:{query}'], capture_output=True, text=True, encoding='utf-8', errors='replace',
-                       timeout=180)
     out = []
     for line in r.stdout.splitlines():
-        parts = line.split('\t')
+        parts = line.split('\t', 3)
         if len(parts) < 4:
             continue
         try:
@@ -89,13 +126,63 @@ def search_youtube(query, n=12):
         if dur >= MIN_GAME_S:
             out.append({'url': f'https://www.youtube.com/watch?v={parts[0]}', 'id': parts[0], 'duration': dur,
                         'channel': parts[2], 'title': parts[3], 'query': query})
-    have = {json.loads(l)['id'] for l in VIDEOS.read_text(encoding='utf-8').splitlines() if l.strip()} \
-        if VIDEOS.exists() else set()
-    with open(VIDEOS, 'a', encoding='utf-8') as f:
-        for v in out:
-            if v['id'] not in have:
-                f.write(json.dumps(v, ensure_ascii=False) + '\n')
     return out
+
+
+def record_videos(videos):
+    if not videos:
+        return
+    lines = VIDEOS.read_text(encoding='utf-8').splitlines() if VIDEOS.exists() else []
+    original = lines.copy()
+    have = set()
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        have.add(row['id'])
+        upload_date = videos.get(row['id'], {}).get('upload_date')
+        if upload_date and upload_date != row.get('upload_date'):
+            lines[i] = json.dumps(dict(row, upload_date=upload_date), ensure_ascii=False)
+    lines.extend(json.dumps(v, ensure_ascii=False) for k, v in videos.items() if k not in have)
+    if lines != original:
+        VIDEOS.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def search_youtube(query, n=12, *, limit=3, set_number=None, accept=None, record=True):
+    """Full-length videos of the current set for one or more queries on YouTube (yt-dlp search, no login): at most
+    `limit` [{"url", "id", "duration", "channel", "title", "upload_date"}]; all results are merged into
+    agent/sources/videos.jsonl. A strong player's game of the comp, for the reflection (the owner, 2026-10-29: "learn
+    from how others play the same comp via videos"). Comp names repeat across sets (2026-12-11: "Juggernaut Ashe"
+    found three Set 18 games), so a title naming another set or patch is skipped and the upload date must be on or
+    after the set's first patch."""
+    if set_number is None:
+        import expert
+        set_number = expert.current_set()
+    first_patch = first_patch_date(set_number) if set_number else None
+    exe = yt_dlp()
+    if not exe or first_patch is None or limit <= 0:
+        return []
+
+    videos = {}
+    for term in (query,) if isinstance(query, str) else query:
+        for v in flat_youtube(exe, term, n):
+            videos.setdefault(v['id'], v)
+    picks = []
+    checks_left = 2 * limit  # Allow replacements while keeping metadata lookups bounded.
+    for v in videos.values():
+        if not title_matches_set(v['title'], set_number) or (accept is not None and not accept(v)):
+            continue
+        uploaded = youtube_upload_date(exe, v['url'])
+        checks_left -= 1
+        if uploaded is not None:
+            v['upload_date'] = uploaded.isoformat()
+            if uploaded >= first_patch:
+                picks.append(v)
+        if len(picks) == limit or not checks_left:
+            break
+    if record:
+        record_videos(videos)
+    return picks
 
 
 def url_folder(url):

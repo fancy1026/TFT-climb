@@ -1668,23 +1668,30 @@ class _CodexSession:
     def ask(self, exe, content, timeout=90, on_first=None, call_n=None, fresh=False, raw=False):
         # Queued calls on this old session must also follow the game's fallback after a limit.
         with self._dispatch:
-            if _GAME_FALLBACK:
-                return _SESSION.ask(claude_cli(), content, timeout=timeout, on_first=on_first,
-                                    call_n=call_n, fresh=fresh, raw=raw)
+            if _GAME_FALLBACK and _GAME_FALLBACK.get('from') == 'codex':
+                return _fallback_ask(content, timeout=timeout, on_first=on_first,
+                                     call_n=call_n, fresh=fresh, raw=raw)
             try:
                 return self._ask(exe, content, timeout, on_first, call_n, fresh, raw)
             except RuntimeError as e:
                 from agent import backends
                 if not backends.LIMIT_RX.search(str(e)):
                     raise
-                _switch_backend(str(e), call_n)
-                return _SESSION.ask(claude_cli(), content, timeout=timeout, on_first=on_first,
-                                    call_n=call_n, raw=raw)
+                _switch_backend(str(e), call_n, from_backend='codex')
+                return _fallback_ask(content, timeout=timeout, on_first=on_first,
+                                     call_n=call_n, raw=raw)
 
     def _ask(self, exe, content, timeout=90, on_first=None, call_n=None, fresh=False, raw=False):
         with self._lock:
             if STOPPED or not _still_wanted():
                 raise ModelStopped()
+            if getattr(self, '_digest_pending', False):
+                self._digest_pending = False
+                digest = stage_digest(_STAGE['now'], backend_switch=True)
+                _save_text(call_n, 'digest.txt', digest)
+                content = [dict(c, text=digest + c['text']) if i == 0 else c for i, c in enumerate(content)]
+                content = _with_stage_strategy(content, call_n)
+                fresh = True
             content, new = (content, fresh) if fresh or raw else _stage_turnover(content, call_n)
             content = _outgoing(content, self, fresh=new or self.thread_id is None or self._instr is None, call_n=call_n)
             if new or self.thread_id is None or self._instr is None:
@@ -1814,7 +1821,8 @@ def _codex_call(exe, prompt, image_jpeg=None, on_first=None, timeout=90):
         return _CODEX.ask(exe, content, timeout=timeout, on_first=on_first, call_n=n)
     finally:
         if n:
-            _CODEX.last_meta = dict(_CODEX.last_meta or {}, call=n)
+            s = active_session()
+            s.last_meta = dict(s.last_meta or {}, call=n)
 
 
 GROK_MODEL = os.environ.get('TFT_GROK_MODEL', 'grok-4.7')
@@ -2051,8 +2059,10 @@ class _AgySession:
 
     def __init__(self):
         self._proc, self._q, self._lock = None, None, threading.Lock()
+        self._dispatch = threading.Lock()  # includes limit handling before the next queued call
         self.session_id = self.thread_id = None
         self.last_meta, self.cut, self._dir, self._n = None, False, None, 0
+        self._stderr = []
 
     def _start(self, exe):
         import queue
@@ -2061,10 +2071,11 @@ class _AgySession:
         cwd = str(REFERENCE) if REFERENCE.exists() else str(self._dir)
         cmd = [exe, '--model', agy_model(), '--add-dir', str(self._dir), '--input-format', 'stream-json',
                '--output-format', 'stream-json', '-p', '']
-        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        self._stderr = []
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       cwd=cwd, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        self._q, out = queue.Queue(), self._proc.stdout
-        q = self._q
+        self._q, out, err_pipe = queue.Queue(), self._proc.stdout, self._proc.stderr
+        q, err_buf = self._q, self._stderr
 
         def read():
             for line in out:
@@ -2073,7 +2084,16 @@ class _AgySession:
                 except ValueError:
                     pass
             q.put(None)
+
+        def read_err():
+            for line in err_pipe:
+                s = line.decode('utf-8', 'replace').strip()
+                if s:
+                    err_buf.append(s)
+                    if len(err_buf) > 20:
+                        del err_buf[:-20]
         threading.Thread(target=read, daemon=True).start()
+        threading.Thread(target=read_err, daemon=True).start()
         self.session_id = self.thread_id = None
 
     def stop(self):
@@ -2093,10 +2113,34 @@ class _AgySession:
             self.stop()
 
     def ask(self, exe, content, timeout=90, on_first=None, call_n=None, fresh=False, raw=False):
+        with self._dispatch:
+            if _GAME_FALLBACK and _GAME_FALLBACK.get('from') == 'agy':
+                return _fallback_ask(content, timeout=timeout, on_first=on_first,
+                                     call_n=call_n, fresh=fresh, raw=raw)
+            try:
+                return self._ask(exe, content, timeout, on_first, call_n, fresh, raw)
+            except RuntimeError as e:
+                from agent import backends
+                msg = str(e)
+                if not (backends.AGY_LIMIT_RX.search(msg) or backends.LIMIT_RX.search(msg)
+                        or backends.limit_errors(msg)):
+                    raise
+                _switch_backend(msg, call_n, from_backend='agy')
+                return _fallback_ask(content, timeout=timeout, on_first=on_first,
+                                     call_n=call_n, raw=raw)
+
+    def _ask(self, exe, content, timeout=90, on_first=None, call_n=None, fresh=False, raw=False):
         import queue
         with self._lock:
             if STOPPED or not _still_wanted():
                 raise ModelStopped()
+            if getattr(self, '_digest_pending', False):
+                self._digest_pending = False
+                digest = stage_digest(_STAGE['now'], backend_switch=True)
+                _save_text(call_n, 'digest.txt', digest)
+                content = [dict(c, text=digest + c['text']) if i == 0 else c for i, c in enumerate(content)]
+                content = _with_stage_strategy(content, call_n)
+                fresh = True
             content, new = (content, fresh) if fresh or raw else _stage_turnover(content, call_n)
             content = _outgoing(content, self, fresh=new or self._proc is None or self._proc.poll() is not None, call_n=call_n)
             text = next((c.get('text') or '' for c in content if c.get('type') == 'text'), '')
@@ -2116,6 +2160,7 @@ class _AgySession:
             feed = _first_object_watcher(on_first) if on_first else None
             LIVE.update(what=_question_line(content), t0=time.time(), text='', took=None)
             said, turns, res, self.cut = [], 1, None, False
+            err_start = len(self._stderr)
             self._proc.stdin.write((json.dumps({'event': 'user', 'message': {'role': 'user', 'content': [
                 {'type': 'text', 'text': text}]}}) + '\n').encode('utf-8'))
             self._proc.stdin.flush()
@@ -2131,7 +2176,9 @@ class _AgySession:
                 if ev is None:
                     if self.cut:
                         break
-                    raise RuntimeError('the Antigravity CLI ended')
+                    self.stop()
+                    tail = ' | '.join(self._stderr[err_start:][-4:])
+                    raise RuntimeError('the Antigravity CLI ended' + (f': {tail[:300]}' if tail else ''))
                 su = ev.get('step_update') or {}
                 if ev.get('event') == 'init':
                     self.session_id = self.thread_id = ev.get('conversation_id')
@@ -2154,8 +2201,19 @@ class _AgySession:
             answer = ''.join(said).strip() or (res or {}).get('response', '').strip()
             if not answer and not self.cut:
                 denied = (res or {}).get('denied_actions')
+                err = (res or {}).get('error') or ''
+                tail = ' | '.join(self._stderr[err_start:][-4:])
+                # Restart on empty ERROR so a broken CLI session never stays stuck at one token count (game 90 3-6..4-2).
+                self.stop()
+                extra = []
+                if err:
+                    extra.append(str(err)[:300])
+                if denied:
+                    extra.append(f'denied: {json.dumps(denied)[:200]}')
+                if tail and (not err or tail not in str(err)):
+                    extra.append(tail[:300])
                 raise RuntimeError(f"Gemini ended without an answer ({(res or {}).get('status')}"
-                                   + (f'; denied: {json.dumps(denied)[:200]}' if denied else '') + ')')
+                                   + (f'; {"; ".join(extra)}' if extra else '') + ')')
             self.last_meta = {'num_turns': turns, 'duration_ms': round(LIVE['took'] * 1000),
                               'usage': (res or {}).get('usage'), 'session_id': self.session_id}
             if CALL_DIR is not None:
@@ -2190,7 +2248,8 @@ def _agy_call(exe, prompt, image_jpeg=None, on_first=None, timeout=90):
         return _AGY.ask(exe, content, timeout=timeout, on_first=on_first, call_n=n)
     finally:
         if n:
-            _AGY.last_meta = dict(_AGY.last_meta or {}, call=n)
+            s = active_session()
+            s.last_meta = dict(s.last_meta or {}, call=n)
 
 
 def _use_agy(mid, effort):
@@ -2535,30 +2594,77 @@ _GAME_FALLBACK = None
 BACKEND_LOG = None
 
 
-def _switch_backend(error, call_n):
+def _fallback_ask(content, timeout=90, on_first=None, call_n=None, fresh=False, raw=False):
+    """Run a question on the active fallback backend after _switch_backend."""
+    kind, exe = _cli()
+    sess = active_session()
+    if kind == 'openrouter':
+        return sess.ask(content, on_first, call_n=call_n)
+    return sess.ask(exe, content, timeout=timeout, on_first=on_first, call_n=call_n, fresh=fresh, raw=raw)
+
+
+def _switch_backend(error, call_n, from_backend='codex'):
     """Usage exhaustion is sticky for this game; the existing between-game mark covers later sessions."""
-    global _GAME_FALLBACK, _SESSION
+    global _GAME_FALLBACK, _SESSION, _CODEX, _AGY
     from agent import backends
     cfg = json.loads((AGENT / 'config.json').read_text(encoding='utf-8'))
-    model = cfg.get('fallback_model') or backends.FALLBACK[0]
-    effort = cfg.get('fallback_effort') or backends.FALLBACK[1]
-    backends.mark(error, f'player call {call_n} ({CALL_DIR})')
-    why = use_model(model, effort)
-    if why:
-        raise RuntimeError(f'{error}; fallback unavailable: {why}')
+    if from_backend == 'agy':
+        backends.mark(error, f'player call {call_n} ({CALL_DIR})', backend='agy')
+        candidates = [(cfg.get('agy_fallback_model') or backends.AGY_FALLBACK[0],
+                       cfg.get('agy_fallback_effort') or backends.AGY_FALLBACK[1]),
+                      ('claude:claude-opus-5-5', 'medium')]
+        label = 'Antigravity quota limit'
+    else:
+        backends.mark(error, f'player call {call_n} ({CALL_DIR})')
+        candidates = [(cfg.get('fallback_model') or backends.FALLBACK[0],
+                       cfg.get('fallback_effort') or backends.FALLBACK[1]),
+                      ('claude:claude-opus-5-5', 'medium')]
+        label = 'Codex usage limit'
+    chosen, reasons = None, []
+    for model, effort in candidates:
+        if from_backend == 'agy' and backends.is_agy(model):
+            continue
+        if from_backend == 'codex' and str(model).startswith('codex:'):
+            continue
+        if str(model).startswith('codex:') and backends.codex_limited():
+            reasons.append(f'{model}: codex limited')
+            continue
+        if backends.is_agy(model) and backends.agy_limited():
+            reasons.append(f'{model}: agy limited')
+            continue
+        why = use_model(model, effort)
+        if not why:
+            chosen = (model, effort)
+            break
+        reasons.append(f'{model}: {why}')
+    if chosen is None:
+        raise RuntimeError(f'{error}; fallback unavailable: {"; ".join(reasons) or "none configured"}')
+    model, effort = chosen
     with _SWITCH_LOCK:
-        # Speculative Codex work must never be adopted after the backend has changed.
+        # Speculative work on the exhausted backend must never be adopted after switching.
         work = _SWITCH.copy()
         _SWITCH.clear()
         if work.get('candidate') is not None:
             _retire_session(work['candidate'])
         _STAGE['early'] = None
-    _SESSION = _Session()
-    _SESSION._digest_pending = True
+    kind = _cli()[0]
+    if kind == 'claude-cli':
+        _SESSION = _Session()
+        target = _SESSION
+    elif kind == 'codex':
+        _CODEX = _CodexSession()
+        target = _CODEX
+    elif kind == 'agy':
+        _AGY = _AgySession()
+        target = _AGY
+    else:
+        target = active_session()
+    target._digest_pending = True
     _STRATS['sent'] = set()
-    _GAME_FALLBACK = dict(model=model, effort=effort, error=error, call=call_n)
-    LIVE['backend_switch'] = f'Codex usage limit: switched to {model} ({effort})'
-    event = dict(ev='backend_switch', stage=_STAGE['now'], backend='claude-cli', model=model,
+    _GAME_FALLBACK = dict({'from': from_backend, 'backend': kind, 'model': model, 'effort': effort,
+                           'error': error, 'call': call_n})
+    LIVE['backend_switch'] = f'{label}: switched to {model} ({effort})'
+    event = dict(ev='backend_switch', stage=_STAGE['now'], backend=kind, model=model,
                  effort=effort, error=error, call=call_n)
     if BACKEND_LOG:
         BACKEND_LOG(**event)

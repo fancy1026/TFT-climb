@@ -163,6 +163,10 @@ def is_reforger(name):
     return bool(name) and name.startswith('Reforger')
 
 
+def is_salvager(name):
+    return bool(name) and 'Salvager' in name
+
+
 def is_consumable(name):
     """Used up when dragged onto a champion (it is never equipped): Duplicators, Removers,
     Reforgers, Knick-Knacks ... - from the game's own text ("[Consumable - This item disappears

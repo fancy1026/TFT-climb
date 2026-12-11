@@ -1195,8 +1195,11 @@ def _extras_add_traits(plan, roster):
         return
     r = rules(comp.name)
     carry = (r.get('carry') or (None,))[0]
+    carries = ({carry} if carry else set()) | set(getattr(comp, 'carries', None) or ())
     adds = set(eighth_units(comp.name))
     marks = {k[1] for k in getattr(roster, 'marks', None) or [] if k[0] == 'Alpha Mark'}
+    planned_items = {e.get('id') for e in plan.get('items') or []
+                     if isinstance(e, dict) and not e.get('use') and e.get('id') is not None}
     done_item = lambda x: any(i and i != 'unknown' and i not in COMPONENTS for i in getattr(x, 'items', None) or ())
     gone = set(plan.get('sell') or []) | {e.get('id') for e in plan.get('bench') or [] if isinstance(e, dict)}
     final = set(getattr(comp, 'units', None) or ())
@@ -1210,7 +1213,8 @@ def _extras_add_traits(plan, roster):
             return                               # a unit not identified: its traits are not counted
         now = tier_steps(ours)
         names = {u.name for u in ours}
-        outs = [u for u in ours if u.name != carry and u.id not in marks and not done_item(u) and u.slots == 1
+        outs = [u for u in ours if u.name not in carries and u.id not in marks and u.id not in planned_items
+                and not done_item(u) and u.slots == 1
                 and u.name not in adds and tier_steps([x for x in ours if x is not u]) == now]
         # a bridge unit before one of the comp's final board, then the cheapest (cost by stars)
         outs.sort(key=lambda u: (u.name in final, (u.info.cost if u.info else 0) * 3 ** ((u.star or 1) - 1), u.id))
@@ -1731,7 +1735,7 @@ def combine_components(plan, roster, item_bench, stage, item_map=None, done=()):
     Rod as Krug's third item (5-5) and Sparring Gloves as Elder Dragon's (6-1) were one item. Told in the next state
     as 'comp rule'. done: the running plan's steps already made ((item, unit id, k)), never redirected. -> the items
     made, [(item, unit id)]."""
-    from tft_player.items import VALUE, holder_kind, uses_left
+    from tft_player.items import VALUE, holder_kind, is_reforger, is_salvager, uses_left
     if not isinstance(plan, dict) or plan.get('_combined') or item_bench is None:
         return []
     try:
@@ -1768,11 +1772,16 @@ def combine_components(plan, roster, item_bench, stage, item_map=None, done=()):
     roles = {} if ip is None else {u.id: r for r, u in hs_after.items() if u}
     team = item_plan.team_items(roster, plan) if ip is not None else Counter()
 
+    key = lambda n: ' '.join(str(n).lower().replace("'", '').split())
+    mapped = {(key(champ), key(it)) for champ, its in (item_map.items() if isinstance(item_map, dict) else ())
+              for it in (its if isinstance(its, list) else [its])}
+
     def fits(item, t):
         """The carry's open items on him, the tank's on him (one a stat), an extra holder's kind on it; an item whose
-        effect does not stack once a team (x24.3, x24.6)."""
+        effect does not stack once a team (x24.3, x24.6). Without an item_plan entry, require either the player's item
+        map or positive VALUE for holder_kind (game 90 3-5 slammed value-0 Jeweled Gauntlet onto AD carry Ashe)."""
         if ip is None:
-            return True
+            return (key(t.name), key(item)) in mapped or VALUE.get(holder_kind(t), {}).get(item, 0) > 0
         if item_plan.nonstacking(item) and team[item] > 0:
             return False
         if t.id in roles:
@@ -1780,8 +1789,12 @@ def combine_components(plan, roster, item_bench, stage, item_map=None, done=()):
         if third and t.id == third[0].id:             # the third set (the owner, game 76 5-2)
             return item in item_plan.third_items(ip, t.name, third[1], held.get(t.id, []), item_plan.comp_of(ip))
         return item_plan.extra_fits(t, item, ip)
-    stripped = {e.get('id') for e in plan.get('strip') or [] if isinstance(e, dict)} | \
-        {e.get('from') for e in items if e.get('from') is not None}
+    stripped = ({e.get('id') for e in plan.get('strip') or [] if isinstance(e, dict)}
+                | {e.get('from') for e in items if e.get('from') is not None}
+                | {e.get('id') for e in plan.get('items') or []
+                   if isinstance(e, dict) and e.get('use')
+                   and (is_salvager(e.get('component')) or is_remover(e.get('component'))
+                        or is_reforger(e.get('component')))})
     sold = set(plan.get('sell') or [])
     fielded = {getattr(u, 'id', None) for u in board_after(plan, roster)[1]}
     forecast = {u.id: after for _, u, _, after, _ in gives_held(dict(plan, items=items), roster)}
@@ -1795,9 +1808,6 @@ def combine_components(plan, roster, item_bench, stage, item_map=None, done=()):
     uses = [uses_left(i) for i in item_bench if i and is_remover(i)]
     uses = sum(1 if n is None else n for n in uses) - sum(
         1 for e in plan.get('strip') or [] if isinstance(e, dict) and e.get('tool') == 'remover')
-    key = lambda n: ' '.join(str(n).lower().replace("'", '').split())
-    mapped = {(key(champ), key(it)) for champ, its in (item_map.items() if isinstance(item_map, dict) else ())
-              for it in (its if isinstance(its, list) else [its])}
 
     def score(item, t):
         weight = (t.cost + 1) * {1: 1, 2: 1.8, 3: 3}.get(t.star, 1) if t.info else 1
@@ -2272,6 +2282,13 @@ def climb_calc():
     if str(model) not in sys.path:
         sys.path.insert(0, str(model))
     import calc
+    from tft_player.pilot import XP_TO_NEXT
+    # Keep calculator XP caps synced with the active set's XP_TO_NEXT (Set 19 7->8 is 60, not Set 18's 56).
+    to_next = calc.M.get('xp', {}).get('to_next_level')
+    if isinstance(to_next, dict):
+        for lv, xp in XP_TO_NEXT.items():
+            if str(lv) in to_next:
+                to_next[str(lv)] = xp
     return calc
 
 

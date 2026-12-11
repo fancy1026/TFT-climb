@@ -21,6 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'agent'))
+import backends  # noqa: E402
 import replay_decisions as rd  # noqa: E402
 
 
@@ -59,7 +61,6 @@ def ask_codex(game, n, sid, text, timeout=300):
     """A Codex game (games 63 and 64 asked a Claude transcript that does not exist and got no answer): the question
     goes to a copy of call n's thread cut after that call's own turn, so the player answers from what it had then,
     resumed with the game's instructions, model, effort and folder; the copy is deleted after."""
-    from tft_player.coach import codex_cli, codex_sandbox, codex_service_tier
     src = codex_rollout(sid)
     if src is None:
         return f'the Codex session of call {n} ({sid}) is not on this PC'
@@ -84,20 +85,32 @@ def ask_codex(game, n, sid, text, timeout=300):
     copy.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
     instr = Path(tempfile.gettempdir()) / f'tft-ask-player-{new}.md'
     instr.write_text((meta.get('base_instructions') or {}).get('text') or '', encoding='utf-8')
+    try:
+        return codex_answer(text, timeout, meta.get('cwd') or None, ctx.get('model') or 'gpt-6.1-sol',
+                            ctx.get('effort') or 'medium', instr=instr, thread=new)
+    finally:
+        for f in (copy, instr):
+            f.unlink(missing_ok=True)
+
+
+def codex_answer(text, timeout, cwd, model, effort, *, instr=None, thread=None):
+    from tft_player.coach import codex_cli, codex_sandbox, codex_service_tier
     cmd = [codex_cli(), 'exec', '--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
-           '-s', 'read-only', '-c', 'approval_policy="never"', '-m', ctx.get('model') or 'gpt-6.1-sol',
-           '-c', f'model_reasoning_effort="{ctx.get("effort") or "medium"}"',
-           '-c', f'model_instructions_file="{instr.as_posix()}"']
+           '-s', 'read-only', '-c', 'approval_policy="never"', '-m', model,
+           '-c', f'model_reasoning_effort="{effort}"']
+    if instr:
+        cmd += ['-c', f'model_instructions_file="{instr.as_posix()}"']
     if codex_sandbox():
         cmd += ['-c', f'windows.sandbox="{codex_sandbox()}"']
     if codex_service_tier():
         cmd += ['-c', f'service_tier="{codex_service_tier()}"']
-    cmd += ['resume', new, '--', '-']
+    cmd += ['resume', thread, '--', '-'] if thread else ['-']
     said, err = [], None
     try:
         p = subprocess.run(cmd, input=text.encode('utf-8'), capture_output=True, timeout=timeout,
-                           cwd=meta.get('cwd') or None, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        for line in p.stdout.decode('utf-8', 'replace').splitlines():
+                           cwd=cwd, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        stdout = p.stdout.decode('utf-8', 'replace')
+        for line in stdout.splitlines():
             try:
                 ev = json.loads(line)
             except ValueError:
@@ -107,11 +120,13 @@ def ask_codex(game, n, sid, text, timeout=300):
                 said.append(item.get('text') or '')
             elif ev.get('type') in ('turn.failed', 'error'):
                 err = (ev.get('error') or {}).get('message') or ev.get('message') or err
+        if not said and not thread:
+            hits = backends.limit_errors(stdout + '\n' + p.stderr.decode('utf-8', 'replace'))
+            if hits:
+                backends.mark(hits[0], 'ask_player fallback')
+                err = hits[0]
     except subprocess.TimeoutExpired:
         err = f'no answer in {timeout} s'
-    finally:
-        for f in (copy, instr):
-            f.unlink(missing_ok=True)
     answer = '\n'.join(s for s in said if s.strip()).strip()
     return answer if answer else f'no answer ({(err or "Codex gave none")[-200:]})'
 
@@ -133,8 +148,6 @@ def game_session(run):
 
 def ask_agy(run, calls, n, text, timeout=300):
     """An Antigravity CLI game: answer in a fresh agy call given call n's saved prompt and answer (transcript untouched)."""
-    sys.path.insert(0, str(ROOT / 'agent'))
-    import backends
     from tft_player.coach import PLAYER_DIR, REFERENCE
     sess = game_session(run)
     cfg = json.loads((ROOT / 'agent' / 'config.json').read_text(encoding='utf-8'))
@@ -145,20 +158,45 @@ def ask_agy(run, calls, n, text, timeout=300):
     full = (f"=== WHAT YOU SAW AT THAT ROUND ===\n{prompt_text}\n\n"
             f"=== WHAT YOU ANSWERED ===\n{res.get('result') or ''}\n\n"
             f"=== REVIEW QUESTION ===\n{text}")
-    cmd = [backends.agy_cli(), '--model', backends.agy_model(model, effort),
-           '--dangerously-skip-permissions', '--output-format', 'json']
     cwd = str(PLAYER_DIR) if PLAYER_DIR.exists() else str(REFERENCE)
+    chosen, chosen_effort = backends.choose(model, effort, cfg)
+    if backends.is_agy(chosen):
+        cmd = [backends.agy_cli(), '--model', backends.agy_model(chosen, chosen_effort),
+               '--dangerously-skip-permissions', '--output-format', 'json']
+        try:
+            p = subprocess.run(cmd, input=full.encode('utf-8'), capture_output=True, timeout=timeout, cwd=cwd,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except subprocess.TimeoutExpired:
+            return f'no answer (timed out after {timeout} s)'
+        stdout = p.stdout.decode('utf-8', 'replace')
+        hits = backends.limit_errors(stdout) or backends.limit_errors(p.stderr.decode('utf-8', 'replace'))
+        if not hits:
+            try:
+                data = json.loads(stdout)
+            except ValueError:
+                return f'no answer ({(p.stderr or p.stdout).decode("utf-8", "replace")[-200:]})'
+            resp = (data.get('response') or '').strip()
+            return resp if resp else f"no answer ({str(data.get('error') or 'agy gave none')[-200:]})"
+        backends.mark(hits[0], f'ask_player {Path(run).name} call {n}', 'agy')
+        chosen, chosen_effort = backends.choose(model, effort, cfg)
+        if backends.is_agy(chosen):
+            return f'no answer ({hits[0][-200:]})'
+    if chosen.startswith('codex:'):
+        return codex_answer(full, timeout, cwd, chosen.split(':', 1)[1], chosen_effort)
+
+    from tft_player.coach import claude_cli, cli_env
+    cmd = [claude_cli(), '-p', '--model', backends.cli_model(chosen), '--effort', chosen_effort,
+           '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--strict-mcp-config']
+    env = cli_env()
+    for key in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'):
+        env.pop(key, None)
     try:
-        p = subprocess.run(cmd, input=full.encode('utf-8'), capture_output=True, timeout=timeout, cwd=cwd,
+        p = subprocess.run(cmd, input=full.encode('utf-8'), capture_output=True, timeout=timeout, cwd=cwd, env=env,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
         return f'no answer (timed out after {timeout} s)'
-    try:
-        data = json.loads(p.stdout.decode('utf-8', 'replace'))
-    except ValueError:
-        return f'no answer ({(p.stderr or p.stdout).decode("utf-8", "replace")[-200:]})'
-    resp = (data.get('response') or '').strip()
-    return resp if resp else f"no answer ({(data.get('error') or 'agy gave none')[-200:]})"
+    return p.stdout.decode('utf-8', 'replace').strip() if p.returncode == 0 else \
+        f'no answer ({(p.stderr or p.stdout).decode("utf-8", "replace")[-200:]})'
 
 
 def ask(run, rnd, question, timeout=300):

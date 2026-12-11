@@ -223,10 +223,10 @@ def play(cfg, n):
     games play it instead of "model" (the owner, 2026-10-30: the player on GPT-6.1 Terra, compared against Sol)."""
     if cfg.get('compare_model') and n % 2:
         cfg = {**cfg, 'model': cfg['compare_model'], 'effort': cfg.get('compare_effort', cfg['effort'])}
-    import backends                                      # Codex used up: Opus 5.5 medium (the owner, 2026-11-03)
+    import backends                                      # a login used up: its fallback (the owner, 2026-11-03)
     model, effort = backends.choose(cfg['model'], cfg['effort'], cfg)
-    if model != cfg['model']:
-        say(f"game {n}: Codex's usage is used up ({backends.MARK.name}): the player plays on {model} {effort}")
+    if (model, effort) != (cfg['model'], cfg['effort']):
+        say(f"game {n}: quota fallback from {cfg['model']} to {model} {effort}")
         cfg = {**cfg, 'model': model, 'effort': effort}
     import expert                                        # the owner's feedback per comp, as the player reads it (x19)
     expert.render_feedback()
@@ -439,10 +439,10 @@ def role_changes(snap):
 
 LOOP_FILES = ('runs/', 'agent/climb.log', 'agent/climb-', 'agent/dashboard/', 'agent/channel.jsonl',
               'agent/queue.json', 'agent/console/')            # agent/climb-<date>.log: the loop's own output
-# written by run_role's own code around a session, never by the role: the Codex usage mark (agent/backends.py) and a
+# written by run_role's own code around a session, never by the role: the usage marks (agent/backends.py) and a
 # role's disagreements with the owner (agent/expert.py). Game 55's reviews: the guard took both back after every
 # fallback session, so each role tried Codex again and the comp coach's disagreement was lost.
-CODE_WRITES = ('agent/model/codex-limit.json', 'agent/expert/disagreements.jsonl')
+CODE_WRITES = ('agent/model/codex-limit.json', 'agent/model/agy-limit.json', 'agent/expert/disagreements.jsonl')
 
 
 def forbidden(role, paths):
@@ -547,9 +547,8 @@ def thread_of(log):
 
 def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
     """One role's session: headless Claude Code in this repo, following agent/roles/<role>.md. -> its final JSON.
-    While Codex's usage is used up the session runs on the fallback model (agent/backends.py); a Codex session that
-    stops on a usage limit marks it and runs again there once. The Editor resumes its batch's conversation
-    (EDITOR_THREAD)."""
+    While a login's usage is used up the session runs on its fallback (agent/backends.py); a session that stops on a
+    usage limit marks it and runs again there once. The Editor resumes its batch's conversation (EDITOR_THREAD)."""
     from tft_player.coach import claude_cli, cli_env
     import backends
     REVIEWS.mkdir(parents=True, exist_ok=True)
@@ -638,6 +637,15 @@ def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
         summary = objs[-1] if objs else None
     except Exception:
         summary = None
+    if (agy and (not final or final.get('status') == 'ERROR')) or (codex and not summary):
+        hits = backends.limit_errors(log.read_text(encoding='utf-8', errors='replace'))
+        if hits:
+            backend = 'agy' if agy else 'codex'
+            backends.mark(hits[0], f'{role} {tag}', backend)
+            say(f'{role}: {backend} hit its usage limit ({hits[0][:120]})')
+            if _retry:
+                return run_role(role, brief, f'{tag}-fallback', cfg, _retry=False, _fresh=True)
+            prev = None
     if prev and not final:                               # the resume itself failed (no answer at all): a fresh one
         say(f'{role}: its conversation {prev["thread"]} could not be resumed: a fresh session')
         return run_role(role, brief, f'{tag}-fresh', cfg, _retry, _fresh=True)
@@ -648,12 +656,6 @@ def run_role(role, prompt, tag, cfg, _retry=True, _fresh=False):
             EDITOR_THREAD.write_text(json.dumps({
                 'thread': tid, 'batch': editor_batch(), 'model': model, 'when': time.strftime('%Y-%m-%d %H:%M'),
                 'sessions': int(prev.get('sessions') or 0) + 1 if same else 1}) + '\n', encoding='utf-8')
-    if codex and not summary and _retry:
-        hits = backends.limit_errors(log.read_text(encoding='utf-8', errors='replace'))
-        if hits:                                         # Codex used up mid-session: the fallback runs it again
-            backends.mark(hits[0], f'{role} {tag}')
-            say(f'{role}: Codex hit its usage limit ({hits[0][:120]}): again on the fallback model')
-            return run_role(role, brief, f'{tag}-fallback', cfg, _retry=False)
     # a role that disagrees with the owner's feedback says why; it goes to the Coordinator, never into the feedback
     import expert
     expert.note_disagreements(role, tag, summary)
@@ -2247,9 +2249,6 @@ def choose_comp(did_work):
     cfg = config()
     if cfg.get('comp') == 'flex':                    # the set (agent/config.json "flex"): chosen in the game
         return 'flex' if len((cfg.get('flex') or {}).get('comps') or []) >= 2 else None
-    if cfg.get('queue', 'ranked') != 'ranked':       # Normal queue: play the configured comp without requiring pro VODs
-        from tft_player.meta import META
-        return cfg['comp'] if cfg.get('comp') and META.by_name(cfg['comp']) else None
     ch = comp_select.choose(cfg.get('comp'))
     if ch['focus'] and ch['focus'] != cfg.get('comp'):
         say(f"framework: the comp changes from {cfg.get('comp')} to {ch['focus']} (no longer S or A, or no strong "

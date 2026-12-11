@@ -6,6 +6,7 @@ Riftbeast counts each champion once; its power is the 7 step (the stats grow eve
 Gromp, Scuttlecrab and Mama Beak beside the final board MetaTFT lists - auto_buy starts from that board only, so game 40
 rolled past a Mama Beak at 3-6 (not in the buy list) and the 7th unit came at 4-1."""
 import os
+import re
 
 from tft_player.catalog import CATALOG
 
@@ -116,15 +117,35 @@ def low_hp_step(hp, board):
     return None if tier_steps(list(board or ())).get(trait, 0) >= e['step'] else e
 
 
+def _comp_roll_level(comp):
+    """Roll level for a MetaTFT comp: ROLL_LEVEL override first, else parsed from comp.levelling
+    ('lvl 5' -> 5, 'lvl 6' -> 6, 'lvl 7' -> 7, 'Fast 8' -> 8, 'Fast 9' -> 9, 'Standard' -> 8)."""
+    if comp is None:
+        return None
+    name = getattr(comp, 'name', None)
+    if name in ROLL_LEVEL:
+        return ROLL_LEVEL[name]
+    lvl = str(getattr(comp, 'levelling', None) or '').strip()
+    m = re.search(r'(?:lvl|fast)\s*(\d+)', lvl, re.I)
+    if m:
+        return int(m.group(1))
+    return 8 if lvl.lower() == 'standard' else None
+
+
 def roll_level():
-    """The level below which this game's comp rolls no gold: the committed comp's (TFT_FORCE_COMP), else in a flex game
-    on a set the lowest of its comps' when each has one - or None."""
+    """The level below which this game's comp rolls no gold (and up to which x32.3 executor_level auto-levels):
+    ROLL_LEVEL override, else parsed from the committed comp's MetaTFT levelling (e.g. 'lvl 6' -> 6 for Juggernaut
+    Ashe; game 90 3-5/4-5 burned 80g pushing levels 7 and 8 because roll_level() returned None and defaulted to 8),
+    else in a flex game on a set the lowest of its comps' when each has one - or None."""
     name = os.environ.get('TFT_FORCE_COMP')
     if name:
-        return ROLL_LEVEL.get(name)
+        if name in ROLL_LEVEL:
+            return ROLL_LEVEL[name]
+        from tft_player.coach import forced_comp
+        return _comp_roll_level(forced_comp())
     from tft_player.coach import flex_set
     fs = flex_set()
-    levels = [ROLL_LEVEL.get(c.name) for c in (fs or {}).get('comps') or []]
+    levels = [_comp_roll_level(c) for c in (fs or {}).get('comps') or []]
     return min(levels) if levels and None not in levels else None
 
 
@@ -180,7 +201,7 @@ def trait_buys(name=None):
 
 # the set's frontline traits: an off-comp unit with one of them can fill a board slot for the comp's tanky traits (the
 # owner, game 78 x28.4: "field brawler / juggernaut etc. to enable tanky traits"); one with none is never a candidate
-TANK_TRAITS = ('Brawler', 'Juggernaut', 'Vanguard', 'Defender')
+TANK_TRAITS = ('Brawler', 'Juggernaut', 'Vanguard', 'Defender', 'Bodyguard', 'Frontman')
 
 
 def off_comp(name, comp_name=None):

@@ -204,6 +204,29 @@ def match_name(text, names, cutoff=0.75):
     return keys[hit[0]] if hit else None
 
 
+ZH_NAMES = Path(__file__).resolve().parent.parent / 'data' / 'sources' / 'champ-names-zh.json'
+_zh = None
+
+
+def zh_name(text):
+    """A champion's Chinese shop title -> its English name. Strong players' videos are often from the Chinese
+    client (2026-12-11: a Set 19 Ashe video read 456 shops and named none); champion names carry over between sets,
+    so CommunityDragon's earlier sets give the table."""
+    global _zh
+    if _zh is None:
+        try:
+            _zh = json.loads(ZH_NAMES.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            _zh = {}
+    t = re.sub(r'[^\u4e00-\u9fff]', '', text or '')
+    if len(t) < 2 or not _zh:
+        return None
+    if t in _zh:
+        return _zh[t]
+    hit = difflib.get_close_matches(t, _zh, n=1, cutoff=0.6)
+    return _zh[hit[0]] if hit else None
+
+
 MEMO_FILE = Path(__file__).resolve().parent.parent / 'data' / 'ocr_memo.npz'
 
 
@@ -429,7 +452,7 @@ class ScreenReader:
         return g, self._shop_units(frame, names, S), [n.strip() for n in names]
 
     def _shop_units(self, frame, texts, scale_box):
-        names = [match_name(t, self.unit_names) for t in texts]
+        names = [match_name(t, self.unit_names) or zh_name(t) for t in texts]
         cards, boxes = [], []
         for i, name in enumerate(names):
             if name is None or (name not in self.AKALI_FORMS
@@ -541,8 +564,7 @@ class ScreenReader:
             elif re.fullmatch(r'\d', cost) and cost != '0':
                 scr.free_rolls = 0
             scr.shop_raw = [n.strip() for n in names]
-            scr.specials = {i: card for i, name in enumerate(scr.shop)
-                            if name is None and (card := self.special_card(frame, i)) is not None}
+            scr.specials = {}
             if scr.level:
                 # the big "n/level" over the board: units moving behind it change its pixels every tick, so its
                 # OCR ran on almost every read - 9.8% of the game loop's time in run 20261010-235723's profile.

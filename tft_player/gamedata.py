@@ -186,11 +186,16 @@ class GameData:
     def traits(self):
         from tft_player.patch_data import current_overrides
 
-        corrections = current_overrides(self.path).get('trait_curves', {})
+        patch = current_overrides(self.path)
+        corrections = patch.get('trait_curves', {})
+        # Breakpoints the snapshot ships only as a placeholder effect (minUnits 0), from the patch notes.
+        breakpoints = patch.get('trait_breakpoints', {})
         views = []
         for trait in self.raw['traits']:
             overrides = corrections.get(trait['apiName'], {})
             entry = dict(trait, curveValues=(trait.get('curveValues') or {}) | overrides)
+            if trait['apiName'] in breakpoints and all(e.get('minUnits', 0) <= 0 for e in entry.get('effects') or []):
+                entry['effects'] = [dict(minUnits=n, desc='') for n in breakpoints[trait['apiName']]]
             views.append(dict(entry, desc=plain(entry.get('desc'), entry),
                               effects=[(e['minUnits'], plain(e.get('desc'), entry, e))
                                        for e in entry.get('effects') or []]))

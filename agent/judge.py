@@ -36,7 +36,7 @@ VERDICTS = AGENT / 'verdicts'
 # the Player's own model and effort (agent/config.json), so a verdict measures what the games would play
 _PLAYER = json.loads((AGENT / 'config.json').read_text(encoding='utf-8'))
 sys.path.insert(0, str(AGENT))
-import backends  # noqa: E402  (Codex used up: the fallback, as the games then play it)
+import backends  # noqa: E402
 _MODEL, EFFORT = backends.choose(_PLAYER['model'], _PLAYER['effort'], _PLAYER)
 MODEL = _MODEL.split(':', 1)[-1]
 CODEX = _MODEL.startswith('codex:')
@@ -92,14 +92,14 @@ def memory_text(version):
             'this account.\n\n' + '\n\n'.join(parts))
 
 
-def version_key(version):
+def version_key(version, model=MODEL, effort=EFFORT):
     """A short hash of what the player reads for this version (equal memories share answers)."""
     extra = ''
     if split_version(version)[1]:
         from retrieval import fingerprint
         extra = '+cases' + fingerprint()
     extra += ('#' + sample_of(version)) if sample_of(version) else ''
-    return hashlib.sha1((MODEL + EFFORT + SYSTEM + str(QUESTION_VERSION) + memory_text(version) + extra).encode()).hexdigest()[:12]
+    return hashlib.sha1((model + effort + SYSTEM + str(QUESTION_VERSION) + memory_text(version) + extra).encode()).hexdigest()[:12]
 
 
 def resolve(version):
@@ -126,19 +126,20 @@ def question(case):
             'Which card do you take? Reply with one line of JSON: {"pick": "<the card as written>", "why": "<one sentence>"}')
 
 
-def ask(prompt, image, timeout=300, cwd=None):
+def ask(prompt, image, timeout=300, cwd=None, *, selection=None):
     """One question to the player model in a fresh conversation (its CLI, as the game uses it). cwd: its
     working directory (default the player's folder; the Judge's held-out test passes one without memory/)."""
+    model, effort = selection or backends.choose(_PLAYER['model'], _PLAYER['effort'], _PLAYER)
+    if model.startswith('codex:'):
+        return ask_codex(prompt, image, timeout, cwd, model=model.split(':', 1)[1], effort=effort)
+    if backends.is_agy(model):
+        return ask_agy(prompt, image, timeout, cwd, model=model, effort=effort)
     from tft_player.coach import PLAYER_DIR, REFERENCE, claude_cli, cli_env
-    if CODEX:
-        return ask_codex(prompt, image, timeout, cwd)
-    if AGY:
-        return ask_agy(prompt, image, timeout, cwd)
     content = [{'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg',
                                             'data': base64.standard_b64encode(Path(image).read_bytes()).decode()}},
                {'type': 'text', 'text': prompt}]
     cmd = [claude_cli(), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-           '--model', MODEL, '--effort', EFFORT, '--strict-mcp-config', '--system-prompt', SYSTEM,
+           '--model', backends.cli_model(model), '--effort', effort, '--strict-mcp-config', '--system-prompt', SYSTEM,
            '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob']
     cwd = str(cwd) if cwd else (str(PLAYER_DIR) if PLAYER_DIR.exists() else str(REFERENCE))
     env = cli_env()
@@ -166,7 +167,7 @@ def ask(prompt, image, timeout=300, cwd=None):
     return result
 
 
-def ask_codex(prompt, image, timeout=300, cwd=None):
+def ask_codex(prompt, image, timeout=300, cwd=None, *, model=MODEL, effort=EFFORT):
     """ask() for a Codex player (agent/config.json "codex:<model>"): one `codex exec` run with the game's flags
     (tft_player.coach._CodexSession), the screenshot attached. -> {'result': its answer} like the Claude CLI's."""
     import tempfile
@@ -174,7 +175,7 @@ def ask_codex(prompt, image, timeout=300, cwd=None):
     instr = Path(tempfile.gettempdir()) / f'tft-judge-instructions-{os.getpid()}.md'
     instr.write_text(SYSTEM, encoding='utf-8')
     cmd = [codex_cli(), 'exec', '--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
-           '-s', 'read-only', '-c', 'approval_policy="never"', '-m', MODEL, '-c', f'model_reasoning_effort="{EFFORT}"',
+           '-s', 'read-only', '-c', 'approval_policy="never"', '-m', model, '-c', f'model_reasoning_effort="{effort}"',
            '-c', f'model_instructions_file="{instr.as_posix()}"']
     if codex_sandbox():
         cmd += ['-c', f'windows.sandbox="{codex_sandbox()}"']
@@ -188,7 +189,8 @@ def ask_codex(prompt, image, timeout=300, cwd=None):
     except subprocess.TimeoutExpired:
         return None
     said = []
-    for line in p.stdout.decode('utf-8', 'replace').splitlines():
+    stdout = p.stdout.decode('utf-8', 'replace')
+    for line in stdout.splitlines():
         try:
             ev = json.loads(line)
         except ValueError:
@@ -196,14 +198,23 @@ def ask_codex(prompt, image, timeout=300, cwd=None):
         item = ev.get('item') or {}
         if ev.get('type') == 'item.completed' and item.get('type') == 'agent_message':
             said.append(item.get('text') or '')
-    return {'result': '\n'.join(said).strip()} if said else None
+    if not said:
+        hits = backends.limit_errors(stdout + '\n' + p.stderr.decode('utf-8', 'replace'))
+        if hits:
+            backends.mark(hits[0], 'judge')
+        return None
+    return {'result': '\n'.join(said).strip()}
 
 
-def ask_agy(prompt, image, timeout=300, cwd=None):
+def ask_agy(prompt, image, timeout=300, cwd=None, *, model=_PLAYER['model'], effort=_PLAYER['effort']):
     """ask() for an Antigravity CLI player ('agy:<model>'): system prompt prepended, image path in prompt + --add-dir."""
     from tft_player.coach import PLAYER_DIR, REFERENCE
+    selection = backends.choose(model, effort, _PLAYER)
+    if selection != (model, effort):
+        result = ask(prompt, image, timeout, cwd, selection=selection)
+        return dict(result, fallback=True) if result else None
     full = SYSTEM + '\n\n' + prompt
-    cmd = [backends.agy_cli(), '--model', backends.agy_model(_MODEL, EFFORT),
+    cmd = [backends.agy_cli(), '--model', backends.agy_model(model, effort),
            '--dangerously-skip-permissions', '--output-format', 'json']
     if image:
         img = Path(image).resolve()
@@ -215,8 +226,17 @@ def ask_agy(prompt, image, timeout=300, cwd=None):
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
         return None
+    stdout = p.stdout.decode('utf-8', 'replace')
+    hits = backends.limit_errors(stdout) or backends.limit_errors(p.stderr.decode('utf-8', 'replace'))
+    if hits:
+        backends.mark(hits[0], 'judge', 'agy')
+        selection = backends.choose(model, effort, _PLAYER)
+        if selection != (model, effort):
+            result = ask(prompt, image, timeout, cwd, selection=selection)
+            return dict(result, fallback=True) if result else None
+        return None
     try:
-        data = json.loads(p.stdout.decode('utf-8', 'replace'))
+        data = json.loads(stdout)
     except ValueError:
         return None
     resp = (data.get('response') or '').strip()
@@ -257,7 +277,8 @@ def grade(case, ans):
 def answers(version, cases, verbose=True):
     """{case id: (answer dict, points, out of)} for this version, asking only the cases not cached yet."""
     from cases import KEYS
-    key = version_key(version)
+    selection = backends.choose(_PLAYER['model'], _PLAYER['effort'], _PLAYER)
+    key = version_key(version, selection[0].split(':', 1)[-1], selection[1])
     folder = CACHE / key
     folder.mkdir(parents=True, exist_ok=True)
     mem = memory_text(version)
@@ -269,22 +290,26 @@ def answers(version, cases, verbose=True):
             cases_block = block(c['stage'], c['state'].get('level') or 1, c['state'].get('gold') or 0)
         prompt = (mem + '\n\n' if mem else '') + (cases_block + '\n\n' if cases_block else '') + question(c)
         t0 = time.time()
-        res = ask(prompt, KEYS / c['game'] / c['state']['keyframe']) or {}
+        res = ask(prompt, KEYS / c['game'] / c['state']['keyframe'], selection=selection) or {}
         rec = {'case': c['id'], 'version': version, 'text': res.get('result') or '', 'cost': res.get('total_cost_usd'),
                'seconds': round(time.time() - t0, 1)}
-        (folder / f"{c['id']}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding='utf-8')
+        # Cache answers under the model that produced them.
+        if res.get('result') and not res.get('fallback'):
+            (folder / f"{c['id']}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding='utf-8')
         if verbose:
             print(f"  {version} {c['id']}: {rec['seconds']} s", flush=True)
+        return rec
 
     todo = [c for c in cases if not (folder / f"{c['id']}.json").exists()]
+    fresh = {}
     if todo:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(WORKERS) as ex:
-            list(ex.map(asked, todo))
+            fresh = {rec['case']: rec for rec in ex.map(asked, todo)}
     out = {}
     for c in cases:
         f = folder / f"{c['id']}.json"
-        rec = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {'text': ''}
+        rec = fresh.get(c['id']) or json.loads(f.read_text(encoding='utf-8'))
         ans = parse(rec['text'])
         out[c['id']] = (ans, *grade(c, ans))
     return out

@@ -27,7 +27,7 @@ AGENT = ROOT / 'agent'
 COMPS = AGENT / 'comps'
 MEMORY_COMPS = AGENT / 'memory' / 'comps'
 sys.path.insert(0, str(AGENT))
-MIN_GAMES = 3                        # strong players' games of a comp before its notes are written
+MIN_GAMES = 1                        # strong players' games of a comp before its notes are written (the owner, 2026-12-11: "I would even try a single video")
 NEW_PER_FIND = 3                     # games queued per search
 GENERIC = {'comp', 'reroll', 'fast', 'with', 'and', 'the'}
 FIND_AGAIN_H = 6                     # a search that found nothing is not repeated sooner
@@ -81,29 +81,37 @@ def games_of(comp):
     return list(out.values())
 
 
-def find(comp, n=NEW_PER_FIND):
-    """Strong players' full games of the comp on YouTube, not read or queued yet, queued for the study queue
-    (agent/sources/requests.jsonl, tagged with the comp). -> the urls queued."""
+def find_candidates(comp, n=NEW_PER_FIND, *, record=True):
+    """Strong players' full games of the comp in the current set on YouTube, not read or queued yet."""
+    import expert
     import study_queue
+    set_number = expert.current_set()
+    if set_number is None:
+        return []
     keys = keywords(comp)
     seen = {r.get('url') for r in study_queue.rows()}
-    found = []
-    for q in (f'TFT {comp}', f'TFT {comp} guide gameplay'):
-        found += study_queue.search_youtube(q, 15)
-    picks = []
-    for v in found:
-        if v['url'] in seen or v['url'] in [p['url'] for p in picks]:
-            continue
-        if any(k in v['title'].lower() for k in keys):
-            picks.append(v)
+    query = f'TFT Set {set_number} {comp}'
+    return study_queue.search_youtube(
+        (query, f'{query} gameplay'), 15, limit=n, set_number=set_number, record=record,
+        accept=lambda v: v['url'] not in seen and any(k in v['title'].lower() for k in keys))
+
+
+def find(comp, n=NEW_PER_FIND):
+    """Strong players' full games of the comp (current set), queued for the study queue (agent/sources/requests.jsonl,
+    tagged with the comp). -> the urls queued."""
+    import study_queue
+    picks = find_candidates(comp, n)
     rows = study_queue.rows()
-    for v in picks[:n]:
+    seen = {r.get('url') for r in rows}
+    picks = [v for v in picks if v['url'] not in seen]
+    for v in picks:
         rows.append({'url': v['url'], 'player': v.get('channel'), 'comp': comp, 'status': 'open',
                      'why': f"comp coach: a strong player's game of {comp} ({v['title'][:80]})",
                      'asked': datetime.now().isoformat(timespec='seconds')})
-    study_queue.save(rows)
-    save_state(comp, find_at=datetime.now().isoformat(timespec='seconds'), find_found=len(picks[:n]))
-    return [v['url'] for v in picks[:n]]
+    if picks:
+        study_queue.save(rows)
+    save_state(comp, find_at=datetime.now().isoformat(timespec='seconds'), find_found=len(picks))
+    return [v['url'] for v in picks]
 
 
 def stage_key(s):
