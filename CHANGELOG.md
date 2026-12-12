@@ -1,5 +1,11 @@
 # Changelog
 
+## The game client in Chinese - 2026-12-12
+
+The harness plays with the TFT client in English or Simplified Chinese (same as TFT Harness v0.4.0): the screen's
+Chinese is read into English names, and the overlay and the model's text are in Chinese. Names come from
+`tools/fetch_names_zh.py` at install. The climb's own agents and reviews stay in English.
+
 ## Set 19 update - 2026-12-11
 
 Found in a full climb cycle on Juggernaut Ashe (learned from a strong player's Set 19 game, one Normal game, every

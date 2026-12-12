@@ -11,6 +11,7 @@ echo Game data and icons ...
 .venv\Scripts\python tools\fetch_radiant.py || exit /b 1
 echo MetaTFT data and reference files ...
 .venv\Scripts\python tools\fetch_meta.py || exit /b 1
+.venv\Scripts\python tools\fetch_names_zh.py || exit /b 1
 .venv\Scripts\python tools\fetch_unit_items.py || exit /b 1
 .venv\Scripts\python tools\build_reference.py || exit /b 1
 echo.
